@@ -1,0 +1,18 @@
+[package]
+name = "termPlay"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+description = "Modern Rust TUI audio player (milestone 1: simulated, no external sources)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "termplay"
+path = "src/lib.rs"
+
+[dependencies]
+ratatui = "0.29"
+crossterm = "0.28"
+
+[profile.release]
+opt-level = 3

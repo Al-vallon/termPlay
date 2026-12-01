@@ -86,12 +86,10 @@ fn apply_command(state: &mut AppState, cmd: Command) -> Effects {
             Effects::none()
         }
         Command::SearchSubmit => {
-            // Hook only: no provider query in milestone 1.
-            state.status_line = format!(
-                "search '{}': not implemented in milestone 1",
-                state.search_query
-            );
+            // M5.1: `app` performs search (`on_search`) using query BEFORE this
+            // clears it; `update` itself stays pure. M1 hook upgraded.
             state.mode = UiMode::Normal;
+            state.search_query.clear();
             Effects::none()
         }
         Command::SearchCancel => {
@@ -433,6 +431,5 @@ mod tests {
         update(&mut s, AppEvent::Input(Command::SearchInput('a')));
         update(&mut s, AppEvent::Input(Command::SearchSubmit));
         assert_eq!(s.mode, UiMode::Normal);
-        assert!(s.status_line.contains("not implemented in milestone 1"));
     }
 }

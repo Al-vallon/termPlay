@@ -37,6 +37,16 @@ impl YouTubeSource {
         None
     }
 
+    /// `yt-dlp ytsearchN`. song search. no shell. no DRM/paid.
+    pub fn search_limit(&self, query: &str, limit: usize) -> Result<Vec<Track>, SourceError> {
+        self.ytdlp.search(query, limit)
+    }
+
+    /// YouTube playlist → `Playlist`. `Source::Playlist`. no shell.
+    pub fn resolve_playlist(&self, url: &str) -> Result<Playlist, SourceError> {
+        self.ytdlp.resolve_playlist(url)
+    }
+
     fn track(&self) -> Track {
         let video_id = Self::video_id(&self.url).unwrap_or_default();
         Track {
@@ -65,6 +75,9 @@ impl Source for YouTubeSource {
     }
     fn tracks(&self) -> Result<Vec<Track>, SourceError> {
         Ok(vec![self.track()])
+    }
+    fn search(&self, query: &str) -> Result<Vec<Track>, SourceError> {
+        self.search_limit(query, 10)
     }
     fn resolve(&self, track: &Track) -> Result<PlaybackResource, SourceError> {
         let url = match &track.provider {

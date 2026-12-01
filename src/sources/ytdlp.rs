@@ -153,6 +153,71 @@ impl YtDlp {
     }
 }
 
+impl YtDlp {
+    /// `yt-dlp ytsearchN:query` song search. flat. no shell. no DRM. no paid.
+    pub fn search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::core::model::Track>, SourceError> {
+        let json = self.run_json(ytdlp_search_args(query, limit), &Cancellation::new())?;
+        Ok(parse_tracks(&json))
+    }
+
+    /// YouTube playlist URL → [`crate::core::model::Playlist`]. flat. no shell.
+    pub fn resolve_playlist(&self, url: &str) -> Result<crate::core::model::Playlist, SourceError> {
+        let json = self.run_json(ytdlp_playlist_args(url), &Cancellation::new())?;
+        parse_playlist(&json, url)
+    }
+
+    fn run_json(&self, args: Vec<String>, cancel: &Cancellation) -> Result<Value, SourceError> {
+        if cancel.is_cancelled() {
+            return Err(PlayerError::Other("cancelled".into()));
+        }
+        if !self.available() {
+            return Err(PlayerError::Unavailable("yt-dlp not found".into()));
+        }
+        let mut child = Command::new(&self.path)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| PlayerError::Unavailable(format!("spawn yt-dlp: {e}")))?;
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            if cancel.is_cancelled() {
+                kill_and_reap(&mut child);
+                return Err(PlayerError::Other("cancelled".into()));
+            }
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {}
+                Err(e) => {
+                    kill_and_reap(&mut child);
+                    return Err(PlayerError::Other(format!("wait yt-dlp: {e}")));
+                }
+            }
+            if Instant::now() >= deadline {
+                kill_and_reap(&mut child);
+                return Err(PlayerError::Timeout);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| PlayerError::Other(format!("read yt-dlp: {e}")))?;
+        if !output.status.success() {
+            return Err(PlayerError::Unavailable(format!(
+                "yt-dlp exit {}",
+                output.status.code().unwrap_or(-1)
+            )));
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|e| PlayerError::LoadFailed(format!("yt-dlp json: {e}")))
+    }
+}
+
 impl Default for YtDlp {
     fn default() -> Self {
         Self::new()
@@ -241,6 +306,143 @@ fn bestaudio_url(json: &Value) -> Option<String> {
         }
     }
     best.map(|(_, u)| u)
+}
+
+/// `ytsearch{limit}:query` argv. Flat-playlist. No shell. No `--no-playlist`.
+pub fn ytdlp_search_args(query: &str, limit: usize) -> Vec<String> {
+    let limit = limit.clamp(1, 50);
+    vec![
+        "--no-config".into(),
+        "--no-cache-dir".into(),
+        "--no-cookies".into(),
+        "--no-warnings".into(),
+        "--flat-playlist".into(),
+        "--no-video".into(),
+        "--skip-download".into(),
+        "--dump-single-json".into(),
+        // `ytsearchN:` prefix; query passed as single argv (no shell)
+        "--".into(),
+        format!("ytsearch{limit}:{query}"),
+    ]
+}
+
+/// Playlist argv. `--flat-playlist`, **not** `--no-playlist`. No shell.
+pub fn ytdlp_playlist_args(url: &str) -> Vec<String> {
+    vec![
+        "--no-config".into(),
+        "--no-cache-dir".into(),
+        "--no-cookies".into(),
+        "--no-warnings".into(),
+        "--flat-playlist".into(),
+        "--no-video".into(),
+        "--skip-download".into(),
+        "--dump-single-json".into(),
+        "--".into(),
+        url.into(),
+    ]
+}
+
+/// Parse `yt-dlp -J` `_type=playlist` `entries` → `Track`s. No DRM. no shell.
+pub fn parse_tracks(json: &Value) -> Vec<crate::core::model::Track> {
+    use crate::core::model::*;
+    let entries = json
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for e in &entries {
+        // skip nested playlists in search; audio tracks only
+        let id = e
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let url = e
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|u| !u.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("https://www.youtube.com/watch?v={id}"));
+        let title = e
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(&id)
+            .to_string();
+        let channel = e
+            .get("channel")
+            .or_else(|| e.get("uploader"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let duration = e
+            .get("duration")
+            .and_then(Value::as_f64)
+            .filter(|d| d.is_finite() && *d >= 0.0)
+            .map(Duration::from_secs_f64);
+        // no DRM/private
+        if e.get("has_drm").and_then(Value::as_bool).unwrap_or(false)
+            || e.get("is_private")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        out.push(Track {
+            id: TrackId(format!("youtube-{id}")),
+            title,
+            artists: if channel.is_empty() {
+                vec![]
+            } else {
+                vec![Artist {
+                    name: channel.clone(),
+                }]
+            },
+            album: None,
+            duration,
+            source: Source::YouTube,
+            kind: TrackKind::Audio,
+            provider: ProviderData::YouTube {
+                video_id: id,
+                channel,
+                url,
+            },
+        });
+    }
+    out
+}
+
+/// Parse a flat playlist. `Playlist`.
+pub fn parse_playlist(
+    json: &Value,
+    fallback_url: &str,
+) -> Result<crate::core::model::Playlist, SourceError> {
+    use crate::core::model::*;
+    let id = json
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let name = json
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("YouTube playlist")
+        .to_string();
+    let _ = fallback_url;
+    let tracks = parse_tracks(json);
+    let entries: Vec<QueueEntry> = tracks
+        .into_iter()
+        .enumerate()
+        .map(|(i, track)| QueueEntry {
+            id: QueueEntryId(format!("yt-pl-q{i}")),
+            track,
+        })
+        .collect();
+    Ok(Playlist {
+        id: PlaylistId(format!("youtube-playlist-{id}")),
+        name,
+        entries,
+    })
 }
 
 fn kill_and_reap(child: &mut std::process::Child) {

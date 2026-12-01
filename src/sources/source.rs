@@ -22,6 +22,10 @@ pub trait Source {
     fn tracks(&self) -> Result<Vec<Track>, SourceError>;
     /// Resolve a track to what a player should play. `Unavailable` if can't.
     fn resolve(&self, track: &Track) -> Result<PlaybackResource, SourceError>;
+    /// Search. Default = `tracks`. `YouTubeSource` uses `yt-dlp ytsearch`. No shell.
+    fn search(&self, _query: &str) -> Result<Vec<Track>, SourceError> {
+        self.tracks()
+    }
 }
 
 /// `Source` impl for milestone-1 mock tracks. **No real media.**

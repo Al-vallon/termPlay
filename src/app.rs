@@ -126,6 +126,14 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
 
         // ---- apply input/app events (pure update → effects) ----
         for ev in events {
+            // M5.1: `/` search -> `yt-dlp` (YouTube) + local filter; no shell; no crash.
+            if matches!(
+                ev,
+                AppEvent::Input(crate::core::event::Command::SearchSubmit)
+            ) {
+                on_search(&mut state, &mut player);
+                // `update` also clears mode/query; still run it for consistent state
+            }
             let fx = update(&mut state, ev);
             apply(fx.player, &mut player);
         }
@@ -210,4 +218,101 @@ fn apply(cmds: Vec<PlayerCommand>, player: &mut Box<dyn Player>) {
             }
         }
     }
+}
+
+/// `/` search. YouTube `yt-dlp ytsearch` + local filter. no shell; no crash.
+/// `yt-dlp` synchronous in app thread (no async M1-M6); bounded; fallback.
+fn on_search(state: &mut AppState, player: &mut Box<dyn Player>) {
+    let query = state.search_query.trim().to_string();
+    if query.is_empty() {
+        return;
+    }
+
+    // Detect YouTube intent: explicit URL/playlist, or search term.
+    let (tracks, from_youtube) = if is_youtube_url(&query) {
+        let src = crate::sources::YouTubeSource::new(&query);
+        // playlist?
+        if is_playlist_url(&query) {
+            match src.resolve_playlist(&query) {
+                Ok(pl) => (
+                    pl.entries.into_iter().map(|e| e.track).collect::<Vec<_>>(),
+                    true,
+                ),
+                Err(_) => (Vec::new(), true),
+            }
+        } else {
+            let t = crate::sources::Source::tracks(&src).unwrap_or_default();
+            (t, true)
+        }
+    } else if query.starts_with("ytsearch") || query.starts_with("yt-search") {
+        let src = crate::sources::YouTubeSource::new("");
+        let q = query.split_once(':').map(|x| x.1).unwrap_or(&query);
+        (src.search_limit(q, 10).unwrap_or_default(), true)
+    } else {
+        // Default `/` search: try YouTube song search (network); fallback local filter.
+        let src = crate::sources::YouTubeSource::new("");
+        match src.search_limit(&query, 10) {
+            Ok(t) if !t.is_empty() => (t, true),
+            _ => (local_filter(state, &query), false),
+        }
+    };
+
+    if tracks.is_empty() {
+        // honest local fallback filter
+        let local = local_filter(state, &query);
+        if !local.is_empty() {
+            state.library = local;
+            rebuild_queue_from_library(state);
+            state.status_line = format!("local search: {}", state.library.len());
+        } else {
+            state.status_line = format!("no results for '{query}'");
+        }
+        return;
+    }
+
+    state.library = tracks;
+    rebuild_queue_from_library(state);
+    state.status_line = if from_youtube {
+        format!("youtube: {} result(s) for '{query}'", state.library.len())
+    } else {
+        format!("{} result(s) for '{query}'", state.library.len())
+    };
+
+    // select first result (user can Enter); not auto-play to avoid surprise.
+    let _ = player;
+}
+
+fn local_filter(state: &AppState, query: &str) -> Vec<crate::core::model::Track> {
+    let q = query.to_lowercase();
+    state
+        .library
+        .iter()
+        .filter(|t| {
+            t.title.to_lowercase().contains(&q)
+                || t.artist_line().to_lowercase().contains(&q)
+                || t.album.as_deref().unwrap_or("").to_lowercase().contains(&q)
+        })
+        .cloned()
+        .collect()
+}
+
+fn rebuild_queue_from_library(state: &mut AppState) {
+    let entries = state
+        .library
+        .iter()
+        .enumerate()
+        .map(|(i, t)| crate::core::model::QueueEntry {
+            id: crate::core::model::QueueEntryId(format!("search-q{i}")),
+            track: t.clone(),
+        })
+        .collect();
+    state.queue = crate::core::queue::Queue::new(entries);
+}
+
+fn is_youtube_url(q: &str) -> bool {
+    q.contains("youtube.com") || q.contains("youtu.be") || q.starts_with("ytsearch")
+}
+
+fn is_playlist_url(q: &str) -> bool {
+    q.contains("list=") || q.contains("/playlist")
 }

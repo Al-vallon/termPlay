@@ -501,7 +501,9 @@ bypass** ; **pas abonnement payant** ; ToS.
 
 **Statut M5 : implémenté + vérifié (sauf YouTube live).** `src/sources/{youtube,ytdlp}.rs`, `src/sources/mod.rs`, `src/core/model.rs`, `src/player/mpv.rs`, `tests/ytdlp_real.rs`.
 **`Source::YouTube`. `ProviderData::YouTube`. `sources::ytdlp::YtDlp`.** `YT_DLP_PATH`. **no shell, `--no-config --no-cache-dir --no-cookies --no-warnings --no-playlist --no-video --skip-download --dump-single-json -f bestaudio --`, `--`, timeout+kill+reap, cancellation `Cancellation`, `Unavailable`, `temporary`, no infinite retry. `parse_audio_resource`. no DRM (`has_drm`/`is_private`/`availability`). no paid. mpv `--ytdl=no`.** app M1-M4 inchangé. `yt-dlp` **vérifié 2026.10.21**. 
-**Résultats :** `cargo fmt/check/clippy`✓ · `cargo test` **64/0**✓ · `ytdlp_real --ignored` **3/3**✓ (available, argv, cancellation, optional web url skip). **NOT verified : YouTube live, DRM/paid, rate-limit réel, `termplay install`, vendoring.** 
+**Résultats :** `cargo fmt/check/clippy`✓ · `cargo test` **64/0**✓ · `ytdlp_real --ignored` **3/3**✓ (available, argv, cancellation, optional web url skip). **NOT verified : DRM/paid, rate-limit réel, `termplay install`, vendoring.** 
+
+**M5.1 YouTube search + playlist + app `/` : implémenté + vérifié.** `YtDlp::search` `ytsearchN`, `--flat-playlist`, `parse_tracks`, `resolve_playlist` `Playlist`, `Source::search`, `YouTubeSource::search_limit/resolve_playlist`, `ProviderData::YouTube`, `update` no "not implemented", `app::on_search`. **Chanson LIVE vérifié `yt-dlp ytsearch1/rust` + `YtDlp::search` + pty TUI `/rust`.** **Playlist parsing ; live playlist URL non testé.** `/` `list=`. `no shell`, no DRM/paid. `yt-dlp` synchrone app. 
 **`termplay install` + full self-contained mpv+yt-dlp : PAS implémenté.** `yt-dlp` local nu no + `file://` no (sécurité). 
 
 ### M6 — Internet radio

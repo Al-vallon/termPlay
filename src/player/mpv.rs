@@ -50,6 +50,7 @@ pub fn mpv_args(socket: &Path) -> Vec<String> {
     vec![
         "--idle".into(),
         "--no-video".into(),
+        "--ao=pipewire".into(), // M7.2: per-app PipeWire node
         "--audio-display=no".into(),
         "--no-terminal".into(),
         "--really-quiet".into(),
@@ -69,6 +70,8 @@ pub struct MpvPlayer {
     volume: Volume,
     handle: Option<JoinHandle<()>>,
     sock_dir: PathBuf,
+    /// PID of the mpv child (for per-app PipeWire capture).
+    pid: Option<u32>,
 }
 
 impl MpvPlayer {
@@ -91,6 +94,7 @@ impl MpvPlayer {
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<PlayerCommand>();
         let (event_tx, event_rx) = mpsc::channel::<PlayerEvent>();
+        let (pid_tx, pid_rx) = mpsc::channel::<u32>();
 
         let sock_dir_thread = sock_dir.clone();
         let sock_path_thread = sock_path.clone();
@@ -105,6 +109,7 @@ impl MpvPlayer {
                     sock_path_thread,
                     cmd_rx,
                     event_tx,
+                    pid_tx,
                 );
             })
             .map_err(|e| PlayerError::Other(format!("spawn player thread: {e}")))?;
@@ -118,10 +123,16 @@ impl MpvPlayer {
             volume: Volume::default(),
             handle: Some(handle),
             sock_dir,
+            pid: pid_rx.recv_timeout(Duration::from_secs(3)).ok(),
         })
     }
 
     /// `mpv --version` probe. No shell.
+    /// PID of the mpv child (used to target its PipeWire node).
+    pub fn process_id(&self) -> Option<u32> {
+        self.pid
+    }
+
     pub fn mpv_available_path(mpv_path: &str) -> bool {
         mpv_available(mpv_path)
     }
@@ -256,9 +267,10 @@ fn mpv_loop(
     sock_path: PathBuf,
     cmd_rx: Receiver<PlayerCommand>,
     event_tx: Sender<PlayerEvent>,
+    pid_tx: Sender<u32>,
 ) {
     // initial spawn
-    let mut spawned = match spawn_child(&mpv_path, &sock_dir, &sock_path) {
+    let mut spawned = match spawn_child(&mpv_path, &sock_dir, &sock_path, &pid_tx) {
         Ok(s) => s,
         Err(e) => {
             let _ = event_tx.send(PlayerEvent::Error(e));
@@ -318,7 +330,7 @@ fn mpv_loop(
                 restarts += 1;
                 kill_child(&mut spawned.child);
                 std::thread::sleep(RESTART_BACKOFF);
-                match spawn_child(&mpv_path, &sock_dir, &sock_path) {
+                match spawn_child(&mpv_path, &sock_dir, &sock_path, &pid_tx) {
                     Ok(new) => {
                         spawned = new;
                         // restore playback state
@@ -366,7 +378,12 @@ struct Spawned {
     ipc: MpvIpc,
 }
 
-fn spawn_child(mpv_path: &str, sock_dir: &Path, sock_path: &Path) -> Result<Spawned, PlayerError> {
+fn spawn_child(
+    mpv_path: &str,
+    sock_dir: &Path,
+    sock_path: &Path,
+    pid_tx: &Sender<u32>,
+) -> Result<Spawned, PlayerError> {
     let _ = std::fs::remove_file(sock_path);
     let child = Command::new(mpv_path) // no shell
         .args(mpv_args(sock_path))
@@ -376,6 +393,7 @@ fn spawn_child(mpv_path: &str, sock_dir: &Path, sock_path: &Path) -> Result<Spaw
         .spawn()
         .map_err(|e| PlayerError::Unavailable(format!("spawn mpv: {e}")))?;
 
+    let _ = pid_tx.send(child.id());
     wait_for_socket(sock_path, SOCKET_WAIT)?;
     let mut ipc = MpvIpc::connect(sock_path, DEFAULT_TIMEOUT)?;
 

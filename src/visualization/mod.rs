@@ -5,6 +5,7 @@
 //! `SpectrumSource` trait yet** (waits for a 2nd concrete impl; avoids
 //! premature abstraction).
 
+pub mod capture;
 pub mod fft;
 pub mod simulated;
 

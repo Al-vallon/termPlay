@@ -70,6 +70,7 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
     // Real mpv if available (local M2.1 + YouTube M5.1); else SimulatedPlayer.
     // M1 without local + mpv remains **simulated & labelled**; no crash.
     let mpv = MpvPlayer::new();
+    let mpv_pid = mpv.as_ref().ok().and_then(|p| p.process_id());
     let (mut player, mpv_ok): (Box<dyn Player>, bool) = match mpv {
         Ok(p) => (Box::new(p), true),
         Err(_) => (Box::new(SimulatedPlayer::new()), false), // fallback
@@ -105,6 +106,9 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
     // M5.2: yt-dlp search runs off the UI thread; results arrive via channel.
     let (search_tx, search_rx) = mpsc::channel::<SearchResult>();
     let (load_tx, load_rx) = mpsc::channel::<crate::core::model::PlaybackResource>();
+    let capture = mpv_pid.map(crate::visualization::capture::PcmCapture::start);
+    let mut fft = crate::visualization::fft::FftSpectrum::new(spectrum_bars, 1024);
+    let mut has_real_pcm = false;
 
     let mut last = Instant::now();
 
@@ -149,6 +153,25 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
             apply(fx.player, &mut player, &load_tx);
         }
 
+        if let Some(cap) = &capture {
+            for _ in 0..8 {
+                match cap.try_recv() {
+                    Some(pcm) => {
+                        has_real_pcm = true;
+                        fft.push_pcm(&pcm);
+                    }
+                    None => break,
+                }
+            }
+            if has_real_pcm {
+                let mut real = fft.frame();
+                real.simulated = false; // PCM came from this app's mpv node
+                state.spectrum = real;
+            } else {
+                state.spectrum = spectrum.frame();
+            }
+        }
+
         // M5.2: apply resolved playback resources (off UI thread)
         while let Ok(r) = load_rx.try_recv() {
             let _ = player.load(&r);
@@ -159,8 +182,14 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
             apply_search_result(&mut state, res);
         }
 
-        // re-read spectrum after updates (still independent)
-        state.spectrum = spectrum.frame();
+        // re-read spectrum after updates (real PCM wins when available)
+        state.spectrum = if has_real_pcm {
+            let mut real = fft.frame();
+            real.simulated = false;
+            real
+        } else {
+            spectrum.frame()
+        };
 
         // ---- render (pure; separate from transitions) ----
         terminal.draw(|frame| crate::ui::render(frame, &state))?;

@@ -16,7 +16,7 @@ use crate::core::event::{AppEvent, PlayerCommand};
 use crate::core::player::{Player, PlayerError};
 use crate::core::state::AppState;
 use crate::core::update::update;
-use crate::input::{map_key, to_input_event};
+use crate::input::{Keymap, to_input_event};
 use crate::player::{MpvPlayer, SimulatedPlayer};
 use crate::sources::LocalSource;
 use crate::visualization::SimulatedSpectrum;
@@ -24,7 +24,6 @@ use crate::visualization::SimulatedSpectrum;
 pub type Term = Terminal<CrosstermBackend<Stdout>>;
 
 const POLL: Duration = Duration::from_millis(16);
-const SPECTRUM_BARS: usize = 24;
 
 #[derive(Debug)]
 pub enum AppError {
@@ -79,6 +78,16 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
         AppState::new_mock()
     };
 
+    // ---- M3 configuration (TOML; defaults; no persistence; no write) ----
+    let config = crate::config::Config::load().unwrap_or_default();
+    let keymap = Keymap::new(config.keys.clone());
+    state.volume = crate::core::player::Volume::new(config.volume);
+    state.theme_kind = config.theme.theme_kind();
+    state.no_color = config.theme.no_color;
+    state.unicode = config.theme.unicode;
+    state.visualizer_enabled = config.visualizer.enabled;
+    let spectrum_bars = config.visualizer.bars;
+
     // initial size
     let size = terminal.size()?;
     state.size = (size.width, size.height);
@@ -86,8 +95,8 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
     // keep volume in sync
     let _ = player.set_volume(state.volume);
 
-    // visualization independent of playback + rendering; own cadence
-    let mut spectrum = SimulatedSpectrum::new(SPECTRUM_BARS);
+    // visualization independent of playback + rendering; own cadence; simulated (M3)
+    let mut spectrum = SimulatedSpectrum::new(spectrum_bars);
 
     let mut last = Instant::now();
 
@@ -98,10 +107,10 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
         // ---- gather input (non-blocking; short poll) ----
         let mut events: Vec<AppEvent> = Vec::new();
         if event::poll(POLL)? {
-            collect_event(&mut events, event::read()?, state.mode);
+            collect_event(&mut events, event::read()?, state.mode, &keymap);
             // drain any additional ready events
             while event::poll(Duration::ZERO)? {
-                collect_event(&mut events, event::read()?, state.mode);
+                collect_event(&mut events, event::read()?, state.mode, &keymap);
             }
         }
         events.push(AppEvent::Tick);
@@ -140,10 +149,15 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
     Ok(())
 }
 
-fn collect_event(events: &mut Vec<AppEvent>, ev: Event, mode: crate::core::state::UiMode) {
+fn collect_event(
+    events: &mut Vec<AppEvent>,
+    ev: Event,
+    mode: crate::core::state::UiMode,
+    keymap: &Keymap,
+) {
     match to_input_event(&ev) {
         Some(InputEvent::Key(k)) => {
-            events.push(AppEvent::Input(map_key(k, mode)));
+            events.push(AppEvent::Input(keymap.map_key(k, mode)));
         }
         Some(InputEvent::Resize { width, height }) => {
             events.push(AppEvent::Resize { width, height });

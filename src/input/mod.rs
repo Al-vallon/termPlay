@@ -3,7 +3,7 @@
 
 pub mod keymap;
 
-pub use keymap::map_key;
+pub use keymap::{Keymap, map_key};
 
 use crossterm::event::{Event, KeyEventKind};
 

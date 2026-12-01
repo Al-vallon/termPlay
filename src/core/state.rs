@@ -33,6 +33,16 @@ impl ThemeKind {
             ThemeKind::Adaptive => "adaptive",
         }
     }
+
+    /// Parse `dark|light|adaptive`. Custom themes are future work.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "dark" => Some(ThemeKind::Dark),
+            "light" => Some(ThemeKind::Light),
+            "adaptive" => Some(ThemeKind::Adaptive),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +129,13 @@ pub struct AppState {
     /// Honest flag surfaced in UI. Milestone 1 is always `true`.
     pub simulated: bool,
     pub tick: u64,
+    // M3 configuration (from TOML; defaults)
+    /// honor NO_COLOR + config `[theme].no_color`
+    pub no_color: bool,
+    /// Unicode bars/borders; fallback ASCII
+    pub unicode: bool,
+    /// `[visualizer].enabled`
+    pub visualizer_enabled: bool,
 }
 
 impl AppState {
@@ -148,6 +165,9 @@ impl AppState {
             should_quit: false,
             simulated: true,
             tick: 0,
+            no_color: false,
+            unicode: true,
+            visualizer_enabled: true,
         }
     }
 }

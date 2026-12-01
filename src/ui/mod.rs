@@ -22,7 +22,9 @@ use crate::ui::widgets::{
 
 pub fn render(frame: &mut Frame, state: &AppState) {
     let area = frame.area();
-    let env = ThemeEnv::from_env();
+    let mut env = ThemeEnv::from_env();
+    env.no_color = env.no_color || state.no_color; // NO_COLOR + config
+    env.unicode = env.unicode && state.unicode;
     let theme = Theme::resolve(state.theme_kind, &env);
 
     // clear background style
@@ -201,6 +203,7 @@ fn render_bottom(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
             spectrum_bands: &state.spectrum.bands,
             simulated: state.simulated,
             spectrum_simulated: state.spectrum.simulated,
+            spectrum_enabled: state.visualizer_enabled,
         },
     );
 }

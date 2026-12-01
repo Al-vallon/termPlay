@@ -147,12 +147,13 @@ pub fn bottom_bar(frame: &mut Frame, area: Rect, theme: &Theme, ctx: &BottomCtx<
     ]);
     frame.render_widget(Paragraph::new(info), parts[2]);
 
-    // spectrum (always independent; labelled simulated if so)
+    // spectrum (always independent; labelled simulated if so; [visualizer].enabled)
     spectrum(
         frame,
         parts[3],
         theme,
         ctx.spectrum_bands,
+        ctx.spectrum_enabled,
         ctx.spectrum_simulated,
     );
 }
@@ -171,12 +172,21 @@ pub struct BottomCtx<'a> {
     pub simulated: bool,
     /// spectrum data simulated (always in M1/M2.1) — labelled separately
     pub spectrum_simulated: bool,
+    /// `[visualizer].enabled`
+    pub spectrum_enabled: bool,
 }
 
 /// Real-frequency-shaped vertical bars in M1; **simulated data**, labelled.
 /// (Not beat detection. Independent of playback + rendering.) ASCII fallback.
-pub fn spectrum(frame: &mut Frame, area: Rect, theme: &Theme, bands: &[f32], simulated: bool) {
-    if area.width == 0 || area.height == 0 {
+pub fn spectrum(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    bands: &[f32],
+    enabled: bool,
+    simulated: bool,
+) {
+    if !enabled || area.width == 0 || area.height == 0 {
         return;
     }
 

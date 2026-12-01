@@ -474,7 +474,13 @@ socket privé, timeouts, `request_id`, `observe_property` (id **entier**), `load
 ### M3 — TOML + thèmes + keymap structure
 
 `[theme]`,`[keys]`,`[audio]`,`[visualizer]`,`volume` ; XDG ; serde ; adaptive +
-custom later. **Non démarré.** 
+custom later. 
+
+**Statut M3 : implémenté + vérifié.** `src/config/*`, `src/input/keymap.rs` (+`Keymap`), `src/core/state.rs`, `src/ui/*`, `src/app.rs`, `src/lib.rs`, `Cargo.toml` (+`serde`,`toml`).
+**TOML** `$XDG_CONFIG_HOME/termplay/config.toml` ou `~/.config/termplay/config.toml` ; `serde` ; `toml` ; `deny_unknown_fields` ; défauts ; **rien écrit auto** ; `volume` clamp ; `[theme] name=dark|light|adaptive` + `no_color` + `unicode` + `NO_COLOR`/`TERM=dumb`/`COLORFGBG`/truecolor ; `[keys]` `Keymap` Vim+flèches défauts + remap subset ; `[audio].device` **scaffold pas forcé mpv** ; `[visualizer] enabled/bars` appliqués, `fps_cap` scaffold, `simulated` **forcé vrai + label**. 
+**Custom themes later. `Source` M4. Pas persistence M8. Pas M4.** 
+
+**Résultats réels :** `cargo fmt --check`✓ · `cargo check`✓ · `cargo clippy --all-targets`✓ · `cargo test` **55/0 (+1 ignored)**✓ · `cargo test --test mpv_real -- --ignored`✓ · **pty + `XDG_CONFIG_HOME` TOML réel : `volume=33` rendu, `[keys] quit="x"`, `[theme]`, restauration, no-panic**✓. Unit config/keymap. **Pas `[audio].device` mpv, pas `fps_cap`, pas custom, pas persistence.** 
 
 ### M4 — `Source` trait + local library
 

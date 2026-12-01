@@ -12,4 +12,5 @@ pub mod install;
 pub mod player;
 pub mod sources;
 pub mod ui;
+pub mod vendor;
 pub mod visualization;

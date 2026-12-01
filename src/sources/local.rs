@@ -34,6 +34,58 @@ impl LocalSource {
     pub fn canonical(path: impl AsRef<Path>) -> Result<PathBuf, PlayerError> {
         std::fs::canonicalize(path.as_ref()).map_err(|e| PlayerError::Unavailable(e.to_string()))
     }
+
+    /// Scan a directory (non-recursive) for local audio files, sorted. No shell.
+    pub fn scan_dir(dir: impl AsRef<Path>) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(dir.as_ref()) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_file() && is_audio_ext(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Build provider-agnostic `Track`s for local audio files. No audio read;
+    /// duration unknown here (mpv emits `DurationKnown`). No shell.
+    pub fn local_tracks(dir: impl AsRef<Path>) -> Vec<crate::core::model::Track> {
+        use crate::core::model::*;
+        Self::scan_dir(dir)
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let title = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "unknown".into());
+                let canonical = std::fs::canonicalize(&path).unwrap_or(path.clone());
+                Track {
+                    id: TrackId(format!("local-{i}")),
+                    title,
+                    artists: vec![],
+                    album: None,
+                    duration: None,
+                    source: Source::Local,
+                    kind: TrackKind::Audio,
+                    provider: ProviderData::Local { path: canonical },
+                }
+            })
+            .collect()
+    }
+}
+
+fn is_audio_ext(p: &Path) -> bool {
+    const EXTS: &[&str] = &[
+        "mp3", "flac", "ogg", "oga", "opus", "wav", "aif", "aiff", "m4a", "aac", "wma", "mp4a",
+    ];
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| EXTS.contains(&e.to_lowercase().as_str()))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

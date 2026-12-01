@@ -147,8 +147,14 @@ pub fn bottom_bar(frame: &mut Frame, area: Rect, theme: &Theme, ctx: &BottomCtx<
     ]);
     frame.render_widget(Paragraph::new(info), parts[2]);
 
-    // spectrum
-    spectrum(frame, parts[3], theme, ctx.spectrum_bands, ctx.simulated);
+    // spectrum (always independent; labelled simulated if so)
+    spectrum(
+        frame,
+        parts[3],
+        theme,
+        ctx.spectrum_bands,
+        ctx.spectrum_simulated,
+    );
 }
 
 pub struct BottomCtx<'a> {
@@ -161,7 +167,10 @@ pub struct BottomCtx<'a> {
     pub duration: Option<std::time::Duration>,
     pub volume: u8,
     pub spectrum_bands: &'a [f32],
+    /// player backend simulated (M1) vs real (M2.1 mpv)
     pub simulated: bool,
+    /// spectrum data simulated (always in M1/M2.1) — labelled separately
+    pub spectrum_simulated: bool,
 }
 
 /// Real-frequency-shaped vertical bars in M1; **simulated data**, labelled.

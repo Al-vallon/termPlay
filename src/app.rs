@@ -17,7 +17,8 @@ use crate::core::player::{Player, PlayerError};
 use crate::core::state::AppState;
 use crate::core::update::update;
 use crate::input::{map_key, to_input_event};
-use crate::player::SimulatedPlayer;
+use crate::player::{MpvPlayer, SimulatedPlayer};
+use crate::sources::LocalSource;
 use crate::visualization::SimulatedSpectrum;
 
 pub type Term = Terminal<CrosstermBackend<Stdout>>;
@@ -54,14 +55,34 @@ impl From<PlayerError> for AppError {
 }
 
 pub fn run(terminal: &mut Term) -> Result<(), AppError> {
-    let mut state = AppState::new_mock();
+    // ---- M2.1 backend selection (no UI/state rewrite) ----
+    // Real local tracks from TERMPLAY_MUSIC_DIR; real mpv if available; else
+    // SimulatedPlayer fallback (clearly labelled). No external sources.
+    let local_tracks = std::env::var("TERMPLAY_MUSIC_DIR")
+        .ok()
+        .map(LocalSource::local_tracks)
+        .unwrap_or_default();
+    let has_local = !local_tracks.is_empty();
+
+    let (mut player, simulated): (Box<dyn Player>, bool) = if has_local {
+        match MpvPlayer::new() {
+            Ok(p) => (Box::new(p), false),
+            Err(_) => (Box::new(SimulatedPlayer::new()), true), // fallback; no crash
+        }
+    } else {
+        (Box::new(SimulatedPlayer::new()), true) // M1 simulated; labelled
+    };
+
+    let mut state = if !simulated {
+        AppState::new_local(local_tracks)
+    } else {
+        AppState::new_mock()
+    };
 
     // initial size
     let size = terminal.size()?;
     state.size = (size.width, size.height);
 
-    // isolated player adapter; swappable for MpvPlayer later without UI rewrite
-    let mut player: Box<dyn Player> = Box::new(SimulatedPlayer::new());
     // keep volume in sync
     let _ = player.set_volume(state.volume);
 

@@ -199,7 +199,8 @@ fn render_bottom(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
             duration: state.playback.duration,
             volume: state.volume.percent(),
             spectrum_bands: &state.spectrum.bands,
-            simulated: state.simulated || state.spectrum.simulated,
+            simulated: state.simulated,
+            spectrum_simulated: state.spectrum.simulated,
         },
     );
 }

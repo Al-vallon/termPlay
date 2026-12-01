@@ -152,6 +152,26 @@ impl AppState {
     }
 }
 
+impl AppState {
+    /// Real local tracks (M2.1). `simulated=false`. Queue from local files.
+    pub fn new_local(tracks: Vec<Track>) -> Self {
+        let mut s = Self::new_mock();
+        let entries: Vec<QueueEntry> = tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| QueueEntry {
+                id: QueueEntryId(format!("local-q{i}")),
+                track: t.clone(),
+            })
+            .collect();
+        s.library = tracks;
+        s.queue = Queue::new(entries);
+        s.simulated = false;
+        s.status_line = "M2.1 — REAL mpv + local files. ? for help.".into();
+        s
+    }
+}
+
 /// Synthetic mock tracks. Clearly not real media; no file is read; no network.
 pub fn mock_tracks() -> Vec<Track> {
     let data = [

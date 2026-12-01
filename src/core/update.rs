@@ -275,6 +275,11 @@ fn apply_player_event(state: &mut AppState, event: PlayerEvent) -> Effects {
             state.status_line = "player reconnected".into();
             Effects::none()
         }
+        PlayerEvent::StreamTitle(title) => {
+            // M6 radio ICY title; not a playback failure
+            state.status_line = format!("stream: {title}");
+            Effects::none()
+        }
     }
 }
 

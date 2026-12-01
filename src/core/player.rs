@@ -124,6 +124,8 @@ pub enum PlayerEvent {
     Error(PlayerError),
     ProcessTerminated,
     Reconnected,
+    /// M6 internet radio ICY stream title (mpv `metadata`.icy-title / `icy-title`).
+    StreamTitle(String),
 }
 
 /// Isolated player adapter. Object-safe; no mpv types. Synchronous methods

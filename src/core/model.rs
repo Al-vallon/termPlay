@@ -82,7 +82,11 @@ pub enum ProviderData {
         channel: String,
         url: String,
     },
-    // Radio { ... },                                    // (later, M6)
+    /// M6 internet radio; common metadata separate.
+    Radio {
+        url: String,
+        name: String,
+    },
     Other(String),
 }
 
@@ -169,11 +173,13 @@ pub fn resource_for(entry: &QueueEntry) -> PlaybackResource {
         ProviderData::Mock => format!("mock://{}", entry.track.id.0),
         ProviderData::Local { path } => path.to_string_lossy().into_owned(),
         ProviderData::YouTube { url, .. } => url.clone(),
+        ProviderData::Radio { url, .. } => url.clone(),
         ProviderData::Other(s) => s.clone(),
     };
     let kind = match &entry.track.provider {
         ProviderData::Local { .. } => PlaybackResourceKind::File,
         ProviderData::YouTube { .. } => PlaybackResourceKind::Url,
+        ProviderData::Radio { .. } => PlaybackResourceKind::Stream,
         _ => PlaybackResourceKind::Mock,
     };
     let temporary = matches!(entry.track.provider, ProviderData::YouTube { .. });

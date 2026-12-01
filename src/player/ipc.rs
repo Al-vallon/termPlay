@@ -60,6 +60,20 @@ pub fn parse_event(line: &str) -> Option<PlayerEvent> {
     }
 }
 
+fn parse_icy_title(v: &Value) -> Option<PlayerEvent> {
+    let data = v.get("data")?;
+    let title = data
+        .get("icy-title")
+        .or_else(|| data.get("icy-name"))
+        .or_else(|| data.get("title"))
+        .and_then(Value::as_str)?;
+    if title.is_empty() {
+        None
+    } else {
+        Some(PlayerEvent::StreamTitle(title.to_string()))
+    }
+}
+
 fn parse_property_change(v: &Value) -> Option<PlayerEvent> {
     let name = v.get("name")?.as_str()?;
     let data = v.get("data");
@@ -83,6 +97,7 @@ fn parse_property_change(v: &Value) -> Option<PlayerEvent> {
         "paused-for-cache" | "core-idle" => {
             data.and_then(Value::as_bool).map(PlayerEvent::Buffering)
         }
+        "metadata" => parse_icy_title(v), // M6 radio ICY
         _ => None,
     }
 }
@@ -309,6 +324,19 @@ mod tests {
         assert_eq!(
             parse_event(r#"{"event":"playback-restart"}"#),
             Some(PlayerEvent::Started)
+        );
+    }
+
+    #[test]
+    fn parse_icy_metadata_stream_title() {
+        assert_eq!(
+            parse_event(
+                r#"{"event":"property-change","name":"metadata","data":{"icy-title":"Song X","icy-name":"Radio"}}"#
+            ),
+            Some(PlayerEvent::StreamTitle("Song X".into()))
+        );
+        assert!(
+            parse_event(r#"{"event":"property-change","name":"metadata","data":{}}"#).is_none()
         );
     }
 }

@@ -506,7 +506,12 @@ bypass** ; **pas abonnement payant** ; ToS.
 
 ### M6 — Internet radio
 
-streams ; ICY. **Non démarré.** 
+streams ; ICY. 
+
+**Statut M6 : implémenté + vérifié (pas stream live).** `src/sources/radio.rs`, `src/sources/mod.rs`, `src/core/model.rs`, `src/core/player.rs`, `src/player/{mpv,ipc}.rs`, `src/core/update.rs`.
+**`RadioSource`. `Source::Radio`. `ProviderData::Radio`. `PlaybackResourceKind::Stream`.** `PlaybackResource temporary`, no duration. `no shell`. unsupported scheme rejected. `Unavailable`. no scraping/directory. no paid/DRM. cancellation `Stop/Shutdown`. 
+**`mpv --no-video --audio-display=no --icy-metadata`.** `observe metadata`. **`PlayerEvent::StreamTitle`.** 
+**Résultats :** `fmt/check/clippy`✓ · `cargo test` **67/0**✓. Unit. **NOT verified live radio stream. app not wired.** **Pas M7.** 
 
 ### M7 — Visualizer réel
 

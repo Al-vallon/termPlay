@@ -41,6 +41,7 @@ const OBSERVED: &[&str] = &[
     "paused-for-cache",
     "eof-reached",
     "idle-active",
+    "metadata", // M6 ICY
 ];
 
 /// mpv args. **No shell.** `--no-video` + `--audio-display=no` (audio-only,
@@ -55,6 +56,7 @@ pub fn mpv_args(socket: &Path) -> Vec<String> {
         "--no-config".into(),
         "--no-osd-bar".into(),
         "--ytdl=no".into(), // yt-dlp isolated in `sources::ytdlp`, not mpv hook
+        "--icy-metadata".into(), // M6 radio ICY title
         format!("--input-ipc-server={}", socket.to_string_lossy()),
     ]
 }

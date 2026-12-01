@@ -1,15 +1,22 @@
-//! Local file source (M2). Produces [`PlaybackResource`] for a local audio
-//! file. **No shell**; canonicalize; verify existence. No audio reading here;
-//! mpv does playback. No external source.
+//! Local file source (M2 + **M4 `Source`**). Produces [`PlaybackResource`]
+//! for local audio. **No shell**; canonicalize; verify existence. No audio
+//! reading; mpv plays. No external source. `impl Source`.
 
 use std::path::{Path, PathBuf};
 
 use crate::core::model::{PlaybackResource, PlaybackResourceKind};
 use crate::core::player::PlayerError;
 
-pub struct LocalSource;
+pub struct LocalSource {
+    /// directory scanned for the local library
+    pub dir: PathBuf,
+}
 
 impl LocalSource {
+    /// `LocalSource` rooted at `dir`.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
     /// Resolve a local file to a `PlaybackResource` (`kind = File`).
     /// No shell; no execution; `PlayerError::Unavailable` if not a file.
     pub fn resource_for(path: impl AsRef<Path>) -> Result<PlaybackResource, PlayerError> {
@@ -86,6 +93,27 @@ fn is_audio_ext(p: &Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| EXTS.contains(&e.to_lowercase().as_str()))
         .unwrap_or(false)
+}
+
+impl crate::sources::Source for LocalSource {
+    fn id(&self) -> crate::core::model::SourceId {
+        crate::core::model::SourceId("local".into())
+    }
+    fn origin(&self) -> crate::core::model::Source {
+        crate::core::model::Source::Local
+    }
+    fn tracks(&self) -> Result<Vec<crate::core::model::Track>, crate::sources::SourceError> {
+        Ok(Self::local_tracks(&self.dir))
+    }
+    fn resolve(
+        &self,
+        track: &crate::core::model::Track,
+    ) -> Result<PlaybackResource, crate::sources::SourceError> {
+        match &track.provider {
+            crate::core::model::ProviderData::Local { path } => Self::resource_for(path),
+            _ => Err(PlayerError::Unavailable("not a local track".into())),
+        }
+    }
 }
 
 #[cfg(test)]

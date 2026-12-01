@@ -484,7 +484,14 @@ custom later.
 
 ### M4 — `Source` trait + local library
 
-2e impl → **`trait Source`.** `PlaybackResource`. **Non démarré.** 
+2e impl → **`trait Source`.** `PlaybackResource`. 
+
+**Statut M4 : implémenté + vérifié.** `src/sources/{source,local}.rs`, `src/sources/mod.rs`, `src/app.rs`.
+**`sources::Source`** objet-safe : `id`, `origin`, `tracks`, `resolve` ; `SourceError`. **`MockSource` + `LocalSource`.** `core::model::Source` enum d'origine **gardé**. 
+`LocalSource::new(dir)`, scan non récursif trié canonicalisé no shell ; app **`Source::tracks`** (`TERMPLAY_MUSIC_DIR`, `unwrap_or_default`, no-crash) ; `Source::resolve`. **Track≠QueueEntry≠Playlist≠Source≠PlaybackResource** ; commun ≠ `ProviderData`. 
+**Cancellation :** `resolve` sync local ; playback `Stop/Shutdown` ; async source cancel M5. **Pas M5.** 
+
+**Résultats réels :** `cargo fmt --check`✓ · `cargo check`✓ · `clippy`✓ · `cargo test` **57/0 (+1 ignored)**✓ · `cargo test --test mpv_real -- --ignored`✓. Unit source. 
 
 ### M5 — YouTube via yt-dlp (audio-only ; anonymous where supported)
 

@@ -59,7 +59,10 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
     // SimulatedPlayer fallback (clearly labelled). No external sources.
     let local_tracks = std::env::var("TERMPLAY_MUSIC_DIR")
         .ok()
-        .map(LocalSource::local_tracks)
+        .map(|dir| {
+            let src = LocalSource::new(dir);
+            crate::sources::Source::tracks(&src).unwrap_or_default() // no crash
+        })
         .unwrap_or_default();
     let has_local = !local_tracks.is_empty();
 

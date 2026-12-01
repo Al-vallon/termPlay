@@ -73,8 +73,15 @@ pub struct Artist {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderData {
     Mock,
-    Local { path: PathBuf },
-    // YouTube { video_id: String, channel: String },   // (later, M5)
+    Local {
+        path: PathBuf,
+    },
+    /// M5 YouTube provider-specific; **common metadata separate**. No secrets.
+    YouTube {
+        video_id: String,
+        channel: String,
+        url: String,
+    },
     // Radio { ... },                                    // (later, M6)
     Other(String),
 }
@@ -161,16 +168,19 @@ pub fn resource_for(entry: &QueueEntry) -> PlaybackResource {
     let target = match &entry.track.provider {
         ProviderData::Mock => format!("mock://{}", entry.track.id.0),
         ProviderData::Local { path } => path.to_string_lossy().into_owned(),
+        ProviderData::YouTube { url, .. } => url.clone(),
         ProviderData::Other(s) => s.clone(),
     };
     let kind = match &entry.track.provider {
         ProviderData::Local { .. } => PlaybackResourceKind::File,
+        ProviderData::YouTube { .. } => PlaybackResourceKind::Url,
         _ => PlaybackResourceKind::Mock,
     };
+    let temporary = matches!(entry.track.provider, ProviderData::YouTube { .. });
     PlaybackResource {
         kind,
         target,
         duration: entry.track.duration,
-        temporary: false,
+        temporary,
     }
 }

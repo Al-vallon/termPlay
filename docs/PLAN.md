@@ -497,7 +497,12 @@ custom later.
 
 yt-dlp isolé ; argv ; `--` ; **`bestaudio`** ; pas vidéo/images ; URLs
 temporaires ; indisponible ; cancellation ; rate-limit ; bandwidth ; **pas DRM
-bypass** ; **pas abonnement payant** ; ToS. **Non démarré.** 
+bypass** ; **pas abonnement payant** ; ToS. 
+
+**Statut M5 : implémenté + vérifié (sauf YouTube live).** `src/sources/{youtube,ytdlp}.rs`, `src/sources/mod.rs`, `src/core/model.rs`, `src/player/mpv.rs`, `tests/ytdlp_real.rs`.
+**`Source::YouTube`. `ProviderData::YouTube`. `sources::ytdlp::YtDlp`.** `YT_DLP_PATH`. **no shell, `--no-config --no-cache-dir --no-cookies --no-warnings --no-playlist --no-video --skip-download --dump-single-json -f bestaudio --`, `--`, timeout+kill+reap, cancellation `Cancellation`, `Unavailable`, `temporary`, no infinite retry. `parse_audio_resource`. no DRM (`has_drm`/`is_private`/`availability`). no paid. mpv `--ytdl=no`.** app M1-M4 inchangé. `yt-dlp` **vérifié 2026.10.21**. 
+**Résultats :** `cargo fmt/check/clippy`✓ · `cargo test` **64/0**✓ · `ytdlp_real --ignored` **3/3**✓ (available, argv, cancellation, optional web url skip). **NOT verified : YouTube live, DRM/paid, rate-limit réel, `termplay install`, vendoring.** 
+**`termplay install` + full self-contained mpv+yt-dlp : PAS implémenté.** `yt-dlp` local nu no + `file://` no (sécurité). 
 
 ### M6 — Internet radio
 

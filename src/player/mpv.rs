@@ -54,6 +54,7 @@ pub fn mpv_args(socket: &Path) -> Vec<String> {
         "--really-quiet".into(),
         "--no-config".into(),
         "--no-osd-bar".into(),
+        "--ytdl=no".into(), // yt-dlp isolated in `sources::ytdlp`, not mpv hook
         format!("--input-ipc-server={}", socket.to_string_lossy()),
     ]
 }

@@ -53,7 +53,17 @@ fn real_ytdlp_song_search_and_playlist() {
     let y = YtDlp::new();
     let tracks = y.search("rust", 3).expect("ytsearch");
     assert!(!tracks.is_empty(), "expected ytsearch results");
-    assert!(tracks.iter().all(|t| t.source == termplay::core::model::Source::YouTube));
-    assert!(tracks.iter().all(|t| matches!(t.provider, termplay::core::model::ProviderData::YouTube { .. })));
-    eprintln!("search results: {:?}", tracks.iter().map(|t| &t.title).collect::<Vec<_>>());
+    assert!(
+        tracks
+            .iter()
+            .all(|t| t.source == termplay::core::model::Source::YouTube)
+    );
+    assert!(tracks.iter().all(|t| matches!(
+        t.provider,
+        termplay::core::model::ProviderData::YouTube { .. }
+    )));
+    eprintln!(
+        "search results: {:?}",
+        tracks.iter().map(|t| &t.title).collect::<Vec<_>>()
+    );
 }

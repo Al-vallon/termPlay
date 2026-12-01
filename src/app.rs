@@ -66,20 +66,20 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
         .unwrap_or_default();
     let has_local = !local_tracks.is_empty();
 
-    let (mut player, simulated): (Box<dyn Player>, bool) = if has_local {
-        match MpvPlayer::new() {
-            Ok(p) => (Box::new(p), false),
-            Err(_) => (Box::new(SimulatedPlayer::new()), true), // fallback; no crash
-        }
-    } else {
-        (Box::new(SimulatedPlayer::new()), true) // M1 simulated; labelled
+    // Real mpv if available (local M2.1 + YouTube M5.1); else SimulatedPlayer.
+    // M1 without local + mpv remains **simulated & labelled**; no crash.
+    let mpv = MpvPlayer::new();
+    let (mut player, mpv_ok): (Box<dyn Player>, bool) = match mpv {
+        Ok(p) => (Box::new(p), true),
+        Err(_) => (Box::new(SimulatedPlayer::new()), false), // fallback
     };
-
-    let mut state = if !simulated {
+    let mut state = if mpv_ok && has_local {
         AppState::new_local(local_tracks)
     } else {
         AppState::new_mock()
     };
+    // `simulated` label: only truly simulated backend is `SimulatedPlayer`
+    state.simulated = !mpv_ok;
 
     // ---- M3 configuration (TOML; defaults; no persistence; no write) ----
     let config = crate::config::Config::load().unwrap_or_default();
@@ -177,11 +177,31 @@ fn collect_event(
     }
 }
 
+fn resolve_for_player(
+    r: &crate::core::model::PlaybackResource,
+) -> crate::core::model::PlaybackResource {
+    use crate::core::model::PlaybackResourceKind;
+    // YouTube `Url` (not a direct audio stream, not `Stream` radio): `yt-dlp`.
+    if r.kind == PlaybackResourceKind::Url
+        && (r.target.contains("youtube.com") || r.target.contains("youtu.be"))
+    {
+        let y = crate::sources::ytdlp::YtDlp::new();
+        if let Ok(resolved) = y.resolve_audio(&r.target) {
+            return resolved; // temporary audio-only stream; no shell
+        }
+        // `PlayerEvent::Error` surfaces; fall back to `r` (still no crash)
+    }
+    r.clone()
+}
+
 fn apply(cmds: Vec<PlayerCommand>, player: &mut Box<dyn Player>) {
     for cmd in cmds {
         match cmd {
             PlayerCommand::Load(r) => {
-                let _ = player.load(&r); // failure → event; never panic/crash
+                // M5.1: isolated yt-dlp resolves YouTube page → temporary audio
+                // stream; `mpv --ytdl=no`. no shell; no crash; fallback to `r`.
+                let resource = resolve_for_player(&r);
+                let _ = player.load(&resource); // failure → event; never panic
             }
             PlayerCommand::Play => {
                 let _ = player.play();

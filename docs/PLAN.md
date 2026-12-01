@@ -451,7 +451,25 @@ push.
 `MpvPlayer:Player` ; spawn argv ; socket ; `request_id` ; `observe_property` ;
 **timeouts** ; **reconnection** ; **unexpected termination** ; **cleanup** ;
 **recovery** ; **no crash** ; local files ; **même trait, pas de réécriture**. 
-`#[ignore]` integration mpv. `dnf install mpv`. **Non démarré.** 
+`#[ignore]` integration mpv. `dnf install mpv`. 
+
+**Statut M2 : implémenté + vérifié.** `src/player/{mpv,ipc}.rs`, `src/sources/local.rs`,
+`src/player/mod.rs`, `src/sources/*`, `src/lib.rs`, `tests/mpv_real.rs`, `Cargo.toml` (+`serde_json`).
+**mpv v0.41.0 vérifié.** `MpvPlayer` **thread player + `mpsc`, pas d'`Arc<Mutex>`, pas d'async**,
+méthodes sync non bloquantes, `drain_events`, cache local, **no shell**, `--no-video --audio-display=no`,
+socket privé, timeouts, `request_id`, `observe_property` (id **entier**), `loadfile` `File`,
+`Mock` rejeté, `PlayerEvent::{Started,DurationKnown,PositionChanged,Buffering,Paused,Resumed,VolumeChanged,TrackEnded,Error,ProcessTerminated,Reconnected}`,
+`end-file`, `try_wait`, respawn borné + restauration, `quit`+kill+reap+unlink+join+`Drop`, **no-crash**.
+**`SimulatedPlayer` reste ; app par défaut inchangée (M1) ; `MpvPlayer` remplaçable sans réécriture UI/état.**
+**Pas M3.** 
+
+**Résultats réels :** `cargo fmt --check`✓ · `cargo check` 0 warn✓ · `cargo clippy --all-targets` 0 warn✓ ·
+`cargo test` **47/0 (+1 ignored)**✓ · `cargo test --test mpv_real -- --ignored` **1/1 VERT contre mpv 0.41.0**
+(IPC + `Started` + `DurationKnown(1s)` + `PositionChanged`, `got_error=false`, cleanup). 
+**Bugs trouvés+corrigés :** `return resp` jetait lignes IPC ; `observe_property` id `1.0`→`u64`. 
+**Sortie audio audible non revendiquée** (pas de périphérique son garanti ; brut mpv séparé OK). 
+**Non vérifié :** reprise respawn réelle, `ProcessTerminated` réel. **App pas câblée mpv.** 
+
 
 ### M3 — TOML + thèmes + keymap structure
 

@@ -8,5 +8,6 @@ pub mod app;
 pub mod core;
 pub mod input;
 pub mod player;
+pub mod sources;
 pub mod ui;
 pub mod visualization;

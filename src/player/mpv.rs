@@ -72,6 +72,7 @@ pub struct MpvPlayer {
     sock_dir: PathBuf,
     /// PID of the mpv child (for per-app PipeWire capture).
     pid: Option<u32>,
+    pid_rx: Receiver<u32>,
 }
 
 impl MpvPlayer {
@@ -124,6 +125,7 @@ impl MpvPlayer {
             handle: Some(handle),
             sock_dir,
             pid: pid_rx.recv_timeout(Duration::from_secs(3)).ok(),
+            pid_rx,
         })
     }
 
@@ -131,6 +133,15 @@ impl MpvPlayer {
     /// PID of the mpv child (used to target its PipeWire node).
     pub fn process_id(&self) -> Option<u32> {
         self.pid
+    }
+
+    fn poll_pid(&self) -> Option<u32> {
+        // `Receiver::try_recv(&self)` allows updating through &self.
+        let mut newest = None;
+        while let Ok(pid) = self.pid_rx.try_recv() {
+            newest = Some(pid);
+        }
+        newest
     }
 
     pub fn mpv_available_path(mpv_path: &str) -> bool {
@@ -155,6 +166,9 @@ impl Drop for MpvPlayer {
 }
 
 impl Player for MpvPlayer {
+    fn poll_pid(&self) -> Option<u32> {
+        MpvPlayer::poll_pid(self)
+    }
     fn load(&mut self, resource: &PlaybackResource) -> Result<(), PlayerError> {
         if resource.kind == PlaybackResourceKind::Mock {
             return Err(PlayerError::Unsupported); // M1 mock not for mpv

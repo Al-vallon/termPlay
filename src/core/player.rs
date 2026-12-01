@@ -133,6 +133,10 @@ pub enum PlayerEvent {
 /// so a blocking backend can run internally without rewriting UI/state.
 /// [`Player::tick`] is a no-op for real backends; `SimulatedPlayer` uses it.
 pub trait Player {
+    /// Poll a new backend process id (after recovery). Default: none.
+    fn poll_pid(&self) -> Option<u32> {
+        None
+    }
     fn load(&mut self, resource: &PlaybackResource) -> Result<(), PlayerError>;
     fn play(&mut self) -> Result<(), PlayerError>;
     fn pause(&mut self) -> Result<(), PlayerError>;

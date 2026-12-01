@@ -4,20 +4,34 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 pub struct PcmCapture {
     rx: Receiver<Vec<f32>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for PcmCapture {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
 }
 
 impl PcmCapture {
     /// Spawn capture worker for the given mpv PID.
     pub fn start(pid: u32) -> Self {
         let (tx, rx) = mpsc::channel::<Vec<f32>>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_thread = cancel.clone();
         let _ = std::thread::Builder::new()
             .name("termplay-capture".into())
             .spawn(move || {
+                if cancel_thread.load(Ordering::SeqCst) {
+                    return;
+                }
                 let Some(id) = wait_for_node(pid, Duration::from_secs(12)) else {
                     return;
                 };
@@ -42,6 +56,9 @@ impl PcmCapture {
                 let mut buf = [0u8; 4];
                 let mut chunk = Vec::with_capacity(4096);
                 loop {
+                    if cancel_thread.load(Ordering::SeqCst) {
+                        break;
+                    }
                     match out.read_exact(&mut buf) {
                         Ok(()) => {
                             chunk.push(f32::from_le_bytes(buf));
@@ -61,7 +78,7 @@ impl PcmCapture {
                 let _ = child.kill();
                 let _ = child.wait();
             });
-        Self { rx }
+        Self { rx, cancel }
     }
 
     pub fn try_recv(&self) -> Option<Vec<f32>> {

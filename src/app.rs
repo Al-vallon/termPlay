@@ -106,7 +106,8 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
     // M5.2: yt-dlp search runs off the UI thread; results arrive via channel.
     let (search_tx, search_rx) = mpsc::channel::<SearchResult>();
     let (load_tx, load_rx) = mpsc::channel::<crate::core::model::PlaybackResource>();
-    let capture = mpv_pid.map(crate::visualization::capture::PcmCapture::start);
+    let mut capture = mpv_pid.map(crate::visualization::capture::PcmCapture::start);
+    let mut capture_pid = mpv_pid;
     let mut fft = crate::visualization::fft::FftSpectrum::new(spectrum_bars, 1024);
     let mut has_real_pcm = false;
 
@@ -151,6 +152,15 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
         for pe in player.drain_events() {
             let fx = update(&mut state, AppEvent::Playback(pe));
             apply(fx.player, &mut player, &load_tx);
+        }
+
+        // Recovery: mpv was respawned -> retarget capture to the new PID.
+        if let Some(new_pid) = player.poll_pid()
+            && Some(new_pid) != capture_pid
+        {
+            capture = Some(crate::visualization::capture::PcmCapture::start(new_pid));
+            capture_pid = Some(new_pid);
+            has_real_pcm = false;
         }
 
         if let Some(cap) = &capture {

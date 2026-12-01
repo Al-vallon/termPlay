@@ -6,6 +6,7 @@
 //! `PlayerCommand` effects from pure `update` are applied here to `Box<dyn Player>`.
 
 use std::io::{self, Stdout};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event};
@@ -101,6 +102,10 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
     // visualization independent of playback + rendering; own cadence; simulated (M3)
     let mut spectrum = SimulatedSpectrum::new(spectrum_bars);
 
+    // M5.2: yt-dlp search runs off the UI thread; results arrive via channel.
+    let (search_tx, search_rx) = mpsc::channel::<SearchResult>();
+    let (load_tx, load_rx) = mpsc::channel::<crate::core::model::PlaybackResource>();
+
     let mut last = Instant::now();
 
     loop {
@@ -131,17 +136,27 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
                 ev,
                 AppEvent::Input(crate::core::event::Command::SearchSubmit)
             ) {
-                on_search(&mut state, &mut player);
+                on_search(&mut state, &search_tx);
                 // `update` also clears mode/query; still run it for consistent state
             }
             let fx = update(&mut state, ev);
-            apply(fx.player, &mut player);
+            apply(fx.player, &mut player, &load_tx);
         }
 
         // ---- feed playback events back (separate channel) ----
         for pe in player.drain_events() {
             let fx = update(&mut state, AppEvent::Playback(pe));
-            apply(fx.player, &mut player);
+            apply(fx.player, &mut player, &load_tx);
+        }
+
+        // M5.2: apply resolved playback resources (off UI thread)
+        while let Ok(r) = load_rx.try_recv() {
+            let _ = player.load(&r);
+        }
+
+        // M5.2: apply finished searches (never block the UI thread)
+        while let Ok(res) = search_rx.try_recv() {
+            apply_search_result(&mut state, res);
         }
 
         // re-read spectrum after updates (still independent)
@@ -177,31 +192,39 @@ fn collect_event(
     }
 }
 
-fn resolve_for_player(
-    r: &crate::core::model::PlaybackResource,
-) -> crate::core::model::PlaybackResource {
+/// M5.2: YouTube page URL -> temporary audio stream on a worker thread.
+/// Non-YouTube resources are forwarded synchronously (local, no I/O).
+fn resolve_for_player_async(
+    r: crate::core::model::PlaybackResource,
+    tx: &mpsc::Sender<crate::core::model::PlaybackResource>,
+) {
     use crate::core::model::PlaybackResourceKind;
-    // YouTube `Url` (not a direct audio stream, not `Stream` radio): `yt-dlp`.
     if r.kind == PlaybackResourceKind::Url
         && (r.target.contains("youtube.com") || r.target.contains("youtu.be"))
     {
-        let y = crate::sources::ytdlp::YtDlp::new();
-        if let Ok(resolved) = y.resolve_audio(&r.target) {
-            return resolved; // temporary audio-only stream; no shell
-        }
-        // `PlayerEvent::Error` surfaces; fall back to `r` (still no crash)
+        let tx = tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("termplay-resolve".into())
+            .spawn(move || {
+                let y = crate::sources::ytdlp::YtDlp::new();
+                let resolved = y.resolve_audio(&r.target).unwrap_or(r);
+                let _ = tx.send(resolved);
+            });
+    } else {
+        let _ = tx.send(r);
     }
-    r.clone()
 }
 
-fn apply(cmds: Vec<PlayerCommand>, player: &mut Box<dyn Player>) {
+fn apply(
+    cmds: Vec<PlayerCommand>,
+    player: &mut Box<dyn Player>,
+    load_tx: &mpsc::Sender<crate::core::model::PlaybackResource>,
+) {
     for cmd in cmds {
         match cmd {
             PlayerCommand::Load(r) => {
-                // M5.1: isolated yt-dlp resolves YouTube page → temporary audio
-                // stream; `mpv --ytdl=no`. no shell; no crash; fallback to `r`.
-                let resource = resolve_for_player(&r);
-                let _ = player.load(&resource); // failure → event; never panic
+                // M5.2: never resolve yt-dlp on the UI thread.
+                resolve_for_player_async(r, load_tx);
             }
             PlayerCommand::Play => {
                 let _ = player.play();
@@ -242,18 +265,39 @@ fn apply(cmds: Vec<PlayerCommand>, player: &mut Box<dyn Player>) {
 
 /// `/` search. YouTube `yt-dlp ytsearch` + local filter. no shell; no crash.
 /// `yt-dlp` synchronous in app thread (no async M1-M6); bounded; fallback.
-fn on_search(state: &mut AppState, player: &mut Box<dyn Player>) {
+struct SearchResult {
+    query: String,
+    tracks: Vec<crate::core::model::Track>,
+    from_youtube: bool,
+}
+
+/// M5.2: kick off search on a worker thread; return immediately. The UI
+/// keeps polling keys/rendering; results arrive via `search_rx`.
+fn on_search(state: &mut AppState, tx: &mpsc::Sender<SearchResult>) {
     let query = state.search_query.trim().to_string();
     if query.is_empty() {
         return;
     }
+    state.status_line = format!("searching '{query}'…");
+    let tx = tx.clone();
+    let _ = std::thread::Builder::new()
+        .name("termplay-search".into())
+        .spawn(move || {
+            let (tracks, from_youtube) = search_worker(&query);
+            let _ = tx.send(SearchResult {
+                query,
+                tracks,
+                from_youtube,
+            });
+        });
+}
 
-    // Detect YouTube intent: explicit URL/playlist, or search term.
-    let (tracks, from_youtube) = if is_youtube_url(&query) {
-        let src = crate::sources::YouTubeSource::new(&query);
-        // playlist?
-        if is_playlist_url(&query) {
-            match src.resolve_playlist(&query) {
+/// Runs on the worker thread only.
+fn search_worker(query: &str) -> (Vec<crate::core::model::Track>, bool) {
+    if is_youtube_url(query) {
+        let src = crate::sources::YouTubeSource::new(query);
+        if is_playlist_url(query) {
+            match src.resolve_playlist(query) {
                 Ok(pl) => (
                     pl.entries.into_iter().map(|e| e.track).collect::<Vec<_>>(),
                     true,
@@ -261,45 +305,50 @@ fn on_search(state: &mut AppState, player: &mut Box<dyn Player>) {
                 Err(_) => (Vec::new(), true),
             }
         } else {
-            let t = crate::sources::Source::tracks(&src).unwrap_or_default();
-            (t, true)
+            (
+                crate::sources::Source::tracks(&src).unwrap_or_default(),
+                true,
+            )
         }
     } else if query.starts_with("ytsearch") || query.starts_with("yt-search") {
         let src = crate::sources::YouTubeSource::new("");
-        let q = query.split_once(':').map(|x| x.1).unwrap_or(&query);
+        let q = query.split_once(':').map(|x| x.1).unwrap_or(query);
         (src.search_limit(q, 10).unwrap_or_default(), true)
     } else {
-        // Default `/` search: try YouTube song search (network); fallback local filter.
         let src = crate::sources::YouTubeSource::new("");
-        match src.search_limit(&query, 10) {
+        match src.search_limit(query, 10) {
             Ok(t) if !t.is_empty() => (t, true),
-            _ => (local_filter(state, &query), false),
+            _ => (Vec::new(), false),
         }
-    };
+    }
+}
 
+fn apply_search_result(state: &mut AppState, res: SearchResult) {
+    let mut tracks = res.tracks;
+    let mut from_youtube = res.from_youtube;
     if tracks.is_empty() {
-        // honest local fallback filter
-        let local = local_filter(state, &query);
-        if !local.is_empty() {
-            state.library = local;
-            rebuild_queue_from_library(state);
-            state.status_line = format!("local search: {}", state.library.len());
-        } else {
-            state.status_line = format!("no results for '{query}'");
-        }
+        tracks = local_filter(state, &res.query);
+        from_youtube = false;
+    }
+    if tracks.is_empty() {
+        state.status_line = format!("no results for '{}'", res.query);
         return;
     }
-
     state.library = tracks;
     rebuild_queue_from_library(state);
     state.status_line = if from_youtube {
-        format!("youtube: {} result(s) for '{query}'", state.library.len())
+        format!(
+            "youtube: {} result(s) for '{}'",
+            state.library.len(),
+            res.query
+        )
     } else {
-        format!("{} result(s) for '{query}'", state.library.len())
+        format!(
+            "local: {} result(s) for '{}'",
+            state.library.len(),
+            res.query
+        )
     };
-
-    // select first result (user can Enter); not auto-play to avoid surprise.
-    let _ = player;
 }
 
 fn local_filter(state: &AppState, query: &str) -> Vec<crate::core::model::Track> {

@@ -125,6 +125,10 @@ pub struct AppState {
     pub size: (u16, u16),
     pub spectrum: SpectrumFrame,
     pub status_line: String,
+    /// Query that produced the current library, kept after the search box is cleared.
+    pub results_query: String,
+    /// Visible PipeWire capture problem. Empty when capture is healthy or unused.
+    pub capture_note: String,
     pub should_quit: bool,
     /// Honest flag surfaced in UI. Milestone 1 is always `true`.
     pub simulated: bool,
@@ -162,6 +166,8 @@ impl AppState {
             size: (80, 24),
             spectrum: SpectrumFrame::default(),
             status_line: "Milestone 1 — SIMULATED playback; no real audio. ? for help.".into(),
+            results_query: String::new(),
+            capture_note: String::new(),
             should_quit: false,
             simulated: true,
             tick: 0,

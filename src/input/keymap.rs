@@ -160,6 +160,7 @@ pub fn map_key(key: KeyInput, mode: UiMode) -> Command {
 
 /// Default keymap documentation (rendered in help).
 pub const DEFAULT_KEYS: &[(&str, &str)] = &[
+    ("/help", "command list"),
     ("j / ↓", "down"),
     ("k / ↑", "up"),
     ("h / ←", "left panel"),
@@ -169,7 +170,7 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("n", "next"),
     ("p", "previous"),
     ("+ / -", "volume up/down"),
-    ("/", "search (milestone-1 hook; M3 no filtering)"),
+    ("/", "search youtube + local"),
     ("?", "help"),
     ("t", "cycle theme"),
     ("q", "quit"),

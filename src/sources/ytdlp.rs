@@ -5,10 +5,12 @@
 //! temporary URL; unavailable; rate-limit (not retried infinitely); cancellation;
 //! timeout + kill. No `mpv` ytdl hook (`--ytdl=no` on player).
 
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -105,7 +107,7 @@ impl YtDlp {
             return Err(PlayerError::Unavailable("yt-dlp not found".into()));
         }
 
-        let mut child = Command::new(&self.path) // no shell; argv; `--`
+        let child = Command::new(&self.path) // no shell; argv; `--`
             .args(ytdlp_args(url))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -113,32 +115,7 @@ impl YtDlp {
             .spawn()
             .map_err(|e| PlayerError::Unavailable(format!("spawn yt-dlp: {e}")))?;
 
-        let deadline = Instant::now() + self.timeout;
-        // poll; cancellation kills; timeout kills; reap
-        loop {
-            if cancel.is_cancelled() {
-                kill_and_reap(&mut child);
-                return Err(PlayerError::Other("cancelled".into()));
-            }
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => {}
-                Err(e) => {
-                    kill_and_reap(&mut child);
-                    return Err(PlayerError::Other(format!("wait yt-dlp: {e}")));
-                }
-            }
-            if Instant::now() >= deadline {
-                kill_and_reap(&mut child);
-                return Err(PlayerError::Timeout);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-
-        let output = child
-            .wait_with_output()
-            .map_err(|e| PlayerError::Other(format!("read yt-dlp: {e}")))?;
-
+        let output = capture_stdout(child, cancel, self.timeout)?;
         if !output.status.success() {
             // private/unavailable/geo/rate-limit/network → Unavailable; not retry infinitely
             return Err(PlayerError::Unavailable(format!(
@@ -160,13 +137,30 @@ impl YtDlp {
         query: &str,
         limit: usize,
     ) -> Result<Vec<crate::core::model::Track>, SourceError> {
-        let json = self.run_json(ytdlp_search_args(query, limit), &Cancellation::new())?;
+        self.search_with_cancel(query, limit, &Cancellation::new())
+    }
+
+    pub fn search_with_cancel(
+        &self,
+        query: &str,
+        limit: usize,
+        cancel: &Cancellation,
+    ) -> Result<Vec<crate::core::model::Track>, SourceError> {
+        let json = self.run_json(ytdlp_search_args(query, limit), cancel)?;
         Ok(parse_tracks(&json))
     }
 
     /// YouTube playlist URL → [`crate::core::model::Playlist`]. flat. no shell.
     pub fn resolve_playlist(&self, url: &str) -> Result<crate::core::model::Playlist, SourceError> {
-        let json = self.run_json(ytdlp_playlist_args(url), &Cancellation::new())?;
+        self.resolve_playlist_with_cancel(url, &Cancellation::new())
+    }
+
+    pub fn resolve_playlist_with_cancel(
+        &self,
+        url: &str,
+        cancel: &Cancellation,
+    ) -> Result<crate::core::model::Playlist, SourceError> {
+        let json = self.run_json(ytdlp_playlist_args(url), cancel)?;
         parse_playlist(&json, url)
     }
 
@@ -177,36 +171,14 @@ impl YtDlp {
         if !self.available() {
             return Err(PlayerError::Unavailable("yt-dlp not found".into()));
         }
-        let mut child = Command::new(&self.path)
+        let child = Command::new(&self.path)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| PlayerError::Unavailable(format!("spawn yt-dlp: {e}")))?;
-        let deadline = Instant::now() + self.timeout;
-        loop {
-            if cancel.is_cancelled() {
-                kill_and_reap(&mut child);
-                return Err(PlayerError::Other("cancelled".into()));
-            }
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => {}
-                Err(e) => {
-                    kill_and_reap(&mut child);
-                    return Err(PlayerError::Other(format!("wait yt-dlp: {e}")));
-                }
-            }
-            if Instant::now() >= deadline {
-                kill_and_reap(&mut child);
-                return Err(PlayerError::Timeout);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|e| PlayerError::Other(format!("read yt-dlp: {e}")))?;
+        let output = capture_stdout(child, cancel, self.timeout)?;
         if !output.status.success() {
             return Err(PlayerError::Unavailable(format!(
                 "yt-dlp exit {}",
@@ -259,21 +231,8 @@ pub fn parse_audio_resource(json: &Value) -> Result<PlaybackResource, SourceErro
         .map(Duration::from_secs_f64);
     let _ = title;
 
-    // direct audio stream URL. `url`, else `requested_downloads[0].url`, else formats bestaudio.
-    let stream = json
-        .get("url")
-        .and_then(Value::as_str)
-        .filter(|u| !u.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            json.get("requested_downloads")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(|d| d.get("url"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .or_else(|| bestaudio_url(json))
+    // direct audio stream URL. Skip a watch-page `url` when a format URL exists.
+    let stream = playable_stream_url(&json)
         .ok_or_else(|| PlayerError::Unavailable("no audio stream URL".into()))?;
 
     Ok(PlaybackResource {
@@ -282,6 +241,62 @@ pub fn parse_audio_resource(json: &Value) -> Result<PlaybackResource, SourceErro
         duration,
         temporary: true, // stream URLs are temporary
     })
+}
+
+fn playable_stream_url(json: &Value) -> Option<String> {
+    let mut candidates = Vec::new();
+    if let Some(url) = json
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|u| !u.is_empty())
+    {
+        candidates.push(url.to_string());
+    }
+    if let Some(url) = json
+        .get("requested_downloads")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(|item| item.get("url"))
+        .and_then(Value::as_str)
+        .filter(|u| !u.is_empty())
+    {
+        candidates.push(url.to_string());
+    }
+    if let Some(url) = bestaudio_url(json) {
+        candidates.push(url);
+    }
+    // A watch page is not playable by mpv (`--ytdl=no`). Prefer a media URL.
+    candidates.into_iter().find(|url| !is_youtube_page(url))
+}
+
+fn is_youtube_page(target: &str) -> bool {
+    let lower = target.trim().to_ascii_lowercase();
+    if lower.starts_with("ytsearch") {
+        return true;
+    }
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(lower.as_str());
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    host == "youtu.be"
+        || host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host.ends_with(".youtube-nocookie.com")
+}
+
+/// Flat search entries often store a bare video id in `url`. Playback needs a page URL.
+fn youtube_page_url(id: &str, raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return raw.to_string();
+    }
+    if !id.is_empty() {
+        format!("https://www.youtube.com/watch?v={id}")
+    } else {
+        raw.to_string()
+    }
 }
 
 fn bestaudio_url(json: &Value) -> Option<String> {
@@ -310,7 +325,7 @@ fn bestaudio_url(json: &Value) -> Option<String> {
 
 /// `ytsearch{limit}:query` argv. Flat-playlist. No shell. No `--no-playlist`.
 pub fn ytdlp_search_args(query: &str, limit: usize) -> Vec<String> {
-    let limit = limit.clamp(1, 50);
+    let limit = limit.clamp(1, 100);
     vec![
         "--no-config".into(),
         "--no-cache-dir".into(),
@@ -358,12 +373,8 @@ pub fn parse_tracks(json: &Value) -> Vec<crate::core::model::Track> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let url = e
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|u| !u.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("https://www.youtube.com/watch?v={id}"));
+        let raw_url = e.get("url").and_then(Value::as_str).unwrap_or("");
+        let url = youtube_page_url(&id, raw_url);
         let title = e
             .get("title")
             .and_then(Value::as_str)
@@ -445,6 +456,67 @@ pub fn parse_playlist(
     })
 }
 
+/// Read stdout while yt-dlp runs. Waiting for exit before reading deadlocks
+/// once the JSON is larger than the pipe buffer (~64 KiB): the process blocks
+/// on write, and the wait never completes.
+fn capture_stdout(
+    mut child: std::process::Child,
+    cancel: &Cancellation,
+    timeout: Duration,
+) -> Result<Output, PlayerError> {
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| PlayerError::Other("yt-dlp has no stdout".into()))?;
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name("termplay-ytdlp-out".into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 16384];
+            loop {
+                match stdout.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    Err(_) => break,
+                }
+            }
+            let _ = tx.send(buf);
+        })
+        .map_err(|e| {
+            kill_and_reap(&mut child);
+            PlayerError::Other(format!("stdout thread: {e}"))
+        })?;
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if cancel.is_cancelled() {
+            kill_and_reap(&mut child);
+            return Err(PlayerError::Other("cancelled".into()));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => {
+                kill_and_reap(&mut child);
+                return Err(PlayerError::Other(format!("wait yt-dlp: {e}")));
+            }
+        }
+        if Instant::now() >= deadline {
+            kill_and_reap(&mut child);
+            return Err(PlayerError::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout_bytes = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    let _ = child.wait();
+    Ok(Output {
+        status,
+        stdout: stdout_bytes,
+        stderr: Vec::new(),
+    })
+}
+
 fn kill_and_reap(child: &mut std::process::Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -512,5 +584,49 @@ mod tests {
             {"url":"audio","vcodec":"none","acodec":"opus","abr":64}
         ]});
         assert_eq!(bestaudio_url(&json).as_deref(), Some("audio"));
+    }
+
+    #[test]
+    fn page_url_loses_to_a_media_format() {
+        let json = serde_json::json!({
+            "url": "https://www.youtube.com/watch?v=abc",
+            "formats": [{
+                "url": "https://rr.googlevideo.com/videoplayback?source=youtube",
+                "vcodec": "none",
+                "acodec": "opus",
+                "abr": 160
+            }]
+        });
+        let resource = parse_audio_resource(&json).unwrap();
+        assert!(resource.target.contains("googlevideo.com"));
+    }
+
+    #[test]
+    fn bare_video_id_becomes_a_watch_url() {
+        use crate::core::model::ProviderData;
+        let tracks = parse_tracks(&serde_json::json!({
+            "entries": [{"id": "abc", "url": "abc", "title": "t"}]
+        }));
+        match &tracks[0].provider {
+            ProviderData::YouTube { url, .. } => {
+                assert_eq!(url, "https://www.youtube.com/watch?v=abc");
+            }
+            other => panic!("unexpected provider {other:?}"),
+        }
+    }
+
+    #[test]
+    fn large_stdout_is_read_while_the_process_runs() {
+        let child = Command::new("python3")
+            .args(["-c", "import sys; sys.stdout.buffer.write(b'x'*300_000)"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("python3");
+        let output =
+            capture_stdout(child, &Cancellation::new(), Duration::from_secs(5)).expect("capture");
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 300_000);
     }
 }

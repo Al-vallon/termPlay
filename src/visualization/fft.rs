@@ -1,7 +1,6 @@
-//! Real FFT spectrum (M7 step 1). Consumes PCM samples; **no** audio capture
-//! yet. Independent of playback + rendering; own update cadence via `push_pcm`.
-//! Not beat detection. Band mapping: Hann window -> FFT -> log-spaced bands,
-//! dBFS-ish normalization + EMA smoothing + bass emphasis.
+//! Real FFT spectrum. Hann window, log-spaced bands, fast attack and slower
+//! release so kicks rise immediately and the bars fall with the phrase.
+//! Not a BPM detector: it follows loudness and frequency energy.
 
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
@@ -32,22 +31,40 @@ impl FftSpectrum {
         }
     }
 
-    /// Feed PCM mono f32 samples. Analysis happens in fixed `window` chunks.
+    /// Feed PCM mono f32 samples. Only the newest window is analyzed, so a
+    /// burst of chunks still shows the sound that is playing right now.
     pub fn push_pcm(&mut self, samples: &[f32]) {
         self.pcm.extend_from_slice(samples);
-        while self.pcm.len() >= self.window {
-            let chunk: Vec<f32> = self.pcm.drain(..self.window).collect();
+        if self.pcm.len() >= self.window {
+            let start = self.pcm.len() - self.window;
+            let chunk: Vec<f32> = self.pcm[start..].to_vec();
+            self.pcm.clear();
             self.analyze(&chunk);
+        }
+    }
+
+    /// Drop the bars when a frame arrives with no fresh samples.
+    pub fn release(&mut self) {
+        if !self.has_real_data {
+            return;
+        }
+        for band in &mut self.bands {
+            *band *= 0.86;
+            if *band < 0.015 {
+                *band = 0.0;
+            }
         }
     }
 
     fn analyze(&mut self, chunk: &[f32]) {
         let n = chunk.len();
+        let rms = (chunk.iter().map(|s| s * s).sum::<f32>() / n as f32).sqrt();
+        // Loudness of this window. A kick pushes it toward 1; a quiet bar falls.
+        let env = (rms * 3.4).clamp(0.0, 1.0);
         let mut buf: Vec<Complex<f32>> = chunk
             .iter()
             .enumerate()
             .map(|(i, &s)| {
-                // Hann window
                 let w = 0.5 * (1.0 - (std::f32::consts::TAU * i as f32 / n as f32).cos());
                 Complex::new(s * w, 0.0)
             })
@@ -55,7 +72,6 @@ impl FftSpectrum {
         self.fft.process(&mut buf);
 
         let half = n / 2;
-        // log-spaced band edges, at least one bin per bar
         for b in 0..self.bars {
             let t0 = (b as f32 / self.bars as f32).powi(2);
             let t1 = ((b + 1) as f32 / self.bars as f32).powi(2);
@@ -65,11 +81,16 @@ impl FftSpectrum {
             for v in buf.iter().take(hi).skip(lo) {
                 mag = mag.max(v.norm());
             }
-            // normalize + bass emphasis + smooth EMA
-            let norm = (mag / (n as f32) * 4.0).tanh().clamp(0.0, 1.0);
-            let bass = 1.0 + 0.35 * (1.0 - b as f32 / self.bars as f32);
-            let target = (norm * bass).clamp(0.0, 1.0);
-            self.bands[b] += (target - self.bands[b]) * 0.4;
+            let power = mag / n as f32;
+            let norm = (power * 16.0).tanh();
+            let pos = 1.0 - b as f32 / self.bars as f32;
+            // Kicks live in the low bands; the rest follows the tone.
+            let bass = 1.0 + pos * pos;
+            let shaped = (norm * bass).clamp(0.0, 1.0);
+            let target = (shaped * (0.4 + 0.6 * env) + env * pos * 0.28).clamp(0.0, 1.0);
+            // Rise with the hit, fall more slowly so the phrase stays visible.
+            let coeff = if target > self.bands[b] { 0.92 } else { 0.38 };
+            self.bands[b] += (target - self.bands[b]) * coeff;
         }
         self.has_real_data = true;
     }
@@ -114,5 +135,21 @@ mod tests {
         let f = s.frame();
         assert!(!f.simulated);
         assert!(f.bands.iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn a_hit_rises_immediately_and_falls_slowly() {
+        let mut s = FftSpectrum::new(8, 64);
+        let quiet: Vec<f32> = (0..64).map(|i| 0.04 * (i as f32 * 0.5).sin()).collect();
+        s.push_pcm(&quiet);
+        let low = s.frame().bands[0];
+        let kick: Vec<f32> = (0..64).map(|i| 0.95 * (i as f32 * 0.45).sin()).collect();
+        s.push_pcm(&kick);
+        let hit = s.frame().bands[0];
+        assert!(hit > low + 0.15, "kick should jump, low={low} hit={hit}");
+        s.push_pcm(&[0.0; 64]);
+        let after = s.frame().bands[0];
+        assert!(after < hit, "bars fall after the hit");
+        assert!(after > hit * 0.4, "fall is slower than the attack");
     }
 }

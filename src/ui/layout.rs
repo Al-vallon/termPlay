@@ -48,9 +48,12 @@ pub struct Regions {
 /// Split content + bottom bar. Returns per-pane regions.
 pub fn regions(area: Rect, kind: LayoutKind) -> Regions {
     let bottom_height: u16 = match kind {
-        LayoutKind::Single => 5,
         LayoutKind::TooSmall => 0,
-        _ => 7,
+        LayoutKind::Single => 6.min(area.height.saturating_sub(4)).max(4),
+        _ => {
+            let room = area.height.saturating_sub(8);
+            room.clamp(6, 14)
+        }
     };
 
     let rows = Layout::default()

@@ -122,8 +122,10 @@ impl Default for AudioConfig {
     }
 }
 
-/// `[visualizer]` — M3 applies `enabled` + `bars`. `simulated` stays **true**
-/// (no real spectrum yet, M7); `fps_cap` scaffold. Spectrum independent.
+/// `[visualizer]`. `enabled` only hides the spectrum widget: playback and PCM
+/// analysis keep running, and the UI says so. `simulated` is not a backend
+/// switch — it is forced to `true` on load. The on-screen label follows
+/// whether real PCM actually arrived. `bars` is applied; `fps_cap` is a scaffold.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct VisualizerConfig {
@@ -196,7 +198,8 @@ impl Config {
             toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
         cfg.volume = cfg.volume.min(100);
         cfg.visualizer.bars = cfg.visualizer.bars.clamp(1, 64);
-        // visualizer remains simulated until M7; honest
+        // Not a backend switch. Forcing `true` stops the file from claiming a
+        // mode this key does not control; the UI label follows real PCM.
         cfg.visualizer.simulated = true;
         Ok(cfg)
     }
@@ -267,7 +270,7 @@ fps_cap = 30
     #[test]
     fn simulated_forced_true() {
         let c = Config::parse("[visualizer]\nsimulated = false").unwrap();
-        assert!(c.visualizer.simulated); // honest until M7
+        assert!(c.visualizer.simulated); // flag is not a backend switch
     }
 
     #[test]

@@ -5,7 +5,8 @@
 
 use crate::core::model::*;
 use crate::core::player::PlayerError;
-use crate::sources::{Source, SourceError, ytdlp::YtDlp};
+use crate::sources::ytdlp::{Cancellation, YtDlp};
+use crate::sources::{Source, SourceError};
 
 pub struct YouTubeSource {
     pub url: String,
@@ -39,12 +40,29 @@ impl YouTubeSource {
 
     /// `yt-dlp ytsearchN`. song search. no shell. no DRM/paid.
     pub fn search_limit(&self, query: &str, limit: usize) -> Result<Vec<Track>, SourceError> {
-        self.ytdlp.search(query, limit)
+        self.search_limit_with_cancel(query, limit, &Cancellation::new())
+    }
+
+    pub fn search_limit_with_cancel(
+        &self,
+        query: &str,
+        limit: usize,
+        cancel: &Cancellation,
+    ) -> Result<Vec<Track>, SourceError> {
+        self.ytdlp.search_with_cancel(query, limit, cancel)
     }
 
     /// YouTube playlist → `Playlist`. `Source::Playlist`. no shell.
     pub fn resolve_playlist(&self, url: &str) -> Result<Playlist, SourceError> {
-        self.ytdlp.resolve_playlist(url)
+        self.resolve_playlist_with_cancel(url, &Cancellation::new())
+    }
+
+    pub fn resolve_playlist_with_cancel(
+        &self,
+        url: &str,
+        cancel: &Cancellation,
+    ) -> Result<Playlist, SourceError> {
+        self.ytdlp.resolve_playlist_with_cancel(url, cancel)
     }
 
     fn track(&self) -> Track {
@@ -77,7 +95,7 @@ impl Source for YouTubeSource {
         Ok(vec![self.track()])
     }
     fn search(&self, query: &str) -> Result<Vec<Track>, SourceError> {
-        self.search_limit(query, 10)
+        self.search_limit(query, 50)
     }
     fn resolve(&self, track: &Track) -> Result<PlaybackResource, SourceError> {
         let url = match &track.provider {

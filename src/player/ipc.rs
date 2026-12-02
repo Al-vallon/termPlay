@@ -94,11 +94,39 @@ fn parse_property_change(v: &Value) -> Option<PlayerEvent> {
         "volume" => data
             .and_then(Value::as_f64)
             .map(|v| PlayerEvent::VolumeChanged(Volume::new(v.clamp(0.0, 100.0) as u8))),
-        "paused-for-cache" | "core-idle" => {
-            data.and_then(Value::as_bool).map(PlayerEvent::Buffering)
-        }
+        "paused-for-cache" => data.and_then(Value::as_bool).map(PlayerEvent::Buffering),
+        // Idle means nothing is playing. It is not a cache stall.
+        "core-idle" => None,
         "metadata" => parse_icy_title(v), // M6 radio ICY
         _ => None,
+    }
+}
+
+/// One IPC line is either an async event or a command response, never both.
+enum Classified {
+    Event(PlayerEvent),
+    Response(u64, Result<Value, PlayerError>),
+    Skip,
+}
+
+fn classify_line(line: &str) -> Classified {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Classified::Skip;
+    };
+    // Responses carry `request_id` and no `event`. Events carry `event`.
+    // A line is routed once so a reply cannot be reordered as an event.
+    if v.get("event").is_some() {
+        return match parse_event(line) {
+            Some(ev) => Classified::Event(ev),
+            None => Classified::Skip,
+        };
+    }
+    let Some(id) = v.get("request_id").and_then(Value::as_u64) else {
+        return Classified::Skip;
+    };
+    match parse_response(line, id) {
+        Some(result) => Classified::Response(id, result),
+        None => Classified::Skip,
     }
 }
 
@@ -121,7 +149,23 @@ pub fn parse_response(line: &str, request_id: u64) -> Option<Result<Value, Playe
     }
 }
 
-/// Blocking-ish IPC with read/write timeouts. Reads are nonblocking-drained.
+enum SocketRead {
+    Idle,
+    Eof,
+    Failed(PlayerError),
+}
+
+fn is_retryable(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+    )
+}
+
+/// IPC with a non-blocking socket. Deadlines live in this type, not in a
+/// blocking `read`/`write` that can ignore `SO_RCVTIMEO` on some paths.
 pub struct MpvIpc {
     stream: UnixStream,
     read_buf: Vec<u8>,
@@ -133,12 +177,16 @@ pub struct MpvIpc {
 impl MpvIpc {
     pub fn connect(path: &std::path::Path, timeout: Duration) -> Result<Self, PlayerError> {
         let stream = UnixStream::connect(path).map_err(|e| PlayerError::Ipc(e.to_string()))?;
-        stream
-            .set_read_timeout(Some(Duration::from_millis(50)))
-            .map_err(|e| PlayerError::Ipc(e.to_string()))?;
-        stream
-            .set_write_timeout(Some(timeout))
-            .map_err(|e| PlayerError::Ipc(e.to_string()))?;
+        // Non-blocking so every read/write returns instead of stalling the
+        // player thread. Timeouts below are the fallback if the flag fails.
+        if stream.set_nonblocking(true).is_err() {
+            stream
+                .set_read_timeout(Some(Duration::from_millis(50)))
+                .map_err(|e| PlayerError::Ipc(e.to_string()))?;
+            stream
+                .set_write_timeout(Some(timeout))
+                .map_err(|e| PlayerError::Ipc(e.to_string()))?;
+        }
         Ok(Self {
             stream,
             read_buf: Vec::with_capacity(4096),
@@ -149,29 +197,30 @@ impl MpvIpc {
     }
 
     /// Send a command; wait (with `self.timeout`) for matching `request_id`.
-    /// Async events are buffered. Never panics; maps errors to `PlayerError`.
+    /// Async events are buffered and are not parsed as replies.
     pub fn send_command(&mut self, args: &[Value]) -> Result<Value, PlayerError> {
         let id = self.next_request_id;
         self.next_request_id = self.next_request_id.wrapping_add(1);
 
         let mut line = command_json(args, id);
         line.push('\n');
-        self.stream
-            .write_all(line.as_bytes())
-            .map_err(|e| PlayerError::Ipc(e.to_string()))?;
-        let _ = self.stream.flush();
+        self.write_all_deadline(line.as_bytes())?;
 
         let deadline = Instant::now() + self.timeout;
         loop {
-            // Process EVERY line: buffer async events, remember response; do
-            // NOT return early dropping lines that follow `request_id`.
-            let mut response: Option<Result<Value, PlayerError>> = None;
-            for raw in self.drain_lines() {
-                if let Some(ev) = parse_event(&raw) {
-                    self.pending_events.push(ev);
+            match self.read_available() {
+                SocketRead::Failed(e) => return Err(e),
+                SocketRead::Eof => {
+                    return Err(PlayerError::Ipc("mpv socket closed".into()));
                 }
-                if let Some(resp) = parse_response(&raw, id) {
-                    response = Some(resp);
+                SocketRead::Idle => {}
+            }
+            let mut response: Option<Result<Value, PlayerError>> = None;
+            for raw in self.take_lines() {
+                match classify_line(&raw) {
+                    Classified::Event(ev) => self.pending_events.push(ev),
+                    Classified::Response(rid, result) if rid == id => response = Some(result),
+                    Classified::Response(_, _) | Classified::Skip => {}
                 }
             }
             if let Some(resp) = response {
@@ -190,46 +239,64 @@ impl MpvIpc {
         self.next_request_id = self.next_request_id.wrapping_add(1);
         let mut line = command_json(args, id);
         line.push('\n');
-        self.stream
-            .write_all(line.as_bytes())
-            .map_err(|e| PlayerError::Ipc(e.to_string()))?;
-        let _ = self.stream.flush();
-        Ok(())
+        self.write_all_deadline(line.as_bytes())
     }
 
-    /// Read any available complete lines (nonblocking); buffer partials.
+    /// Read any available complete lines; buffer partials. Events only.
     pub fn poll_events(&mut self) -> Vec<PlayerEvent> {
-        let mut tmp = [0u8; 4096];
-        loop {
-            match self.stream.read(&mut tmp) {
-                Ok(0) => break, // EOF; caller checks child
-                Ok(n) => self.read_buf.extend_from_slice(&tmp[..n]),
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut => break,
-                Err(_) => break,
-            }
-        }
-        for raw in self.drain_lines() {
-            if let Some(ev) = parse_event(&raw) {
+        let _ = self.read_available();
+        for raw in self.take_lines() {
+            if let Classified::Event(ev) = classify_line(&raw) {
                 self.pending_events.push(ev);
             }
         }
         std::mem::take(&mut self.pending_events)
     }
 
-    fn drain_lines(&mut self) -> Vec<String> {
-        let mut lines = Vec::new();
-        // read available
+    fn write_all_deadline(&mut self, bytes: &[u8]) -> Result<(), PlayerError> {
+        let deadline = Instant::now() + self.timeout;
+        let mut off = 0;
+        while off < bytes.len() {
+            match self.stream.write(&bytes[off..]) {
+                Ok(0) => return Err(PlayerError::Ipc("mpv socket closed".into())),
+                Ok(n) => off += n,
+                Err(e) if is_retryable(e.kind()) => {
+                    if Instant::now() >= deadline {
+                        return Err(PlayerError::Timeout);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => return Err(PlayerError::Ipc(e.to_string())),
+            }
+        }
+        loop {
+            match self.stream.flush() {
+                Ok(()) => return Ok(()),
+                Err(e) if is_retryable(e.kind()) => {
+                    if Instant::now() >= deadline {
+                        return Err(PlayerError::Timeout);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => return Err(PlayerError::Ipc(e.to_string())),
+            }
+        }
+    }
+
+    fn read_available(&mut self) -> SocketRead {
         let mut tmp = [0u8; 4096];
         loop {
             match self.stream.read(&mut tmp) {
-                Ok(0) => break,
+                Ok(0) => return SocketRead::Eof,
                 Ok(n) => self.read_buf.extend_from_slice(&tmp[..n]),
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut => break,
-                Err(_) => break,
+                Err(e) if is_retryable(e.kind()) => return SocketRead::Idle,
+                Err(e) => return SocketRead::Failed(PlayerError::Ipc(e.to_string())),
             }
         }
+    }
+
+    fn take_lines(&mut self) -> Vec<String> {
+        let mut lines = Vec::new();
         while let Some(pos) = self.read_buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = self.read_buf.drain(..=pos).collect();
             if let Ok(s) = std::str::from_utf8(&line) {
@@ -246,6 +313,7 @@ impl MpvIpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::{Classified, classify_line};
 
     #[test]
     fn command_json_shape() {
@@ -325,6 +393,82 @@ mod tests {
             parse_event(r#"{"event":"playback-restart"}"#),
             Some(PlayerEvent::Started)
         );
+    }
+
+    #[test]
+    fn response_is_not_an_event() {
+        let line = r#"{"error":"success","request_id":3,"data":1}"#;
+        assert!(matches!(
+            classify_line(line),
+            Classified::Response(3, Ok(_))
+        ));
+        assert!(parse_event(line).is_none());
+    }
+
+    #[test]
+    fn event_is_not_a_response() {
+        let line = r#"{"event":"file-loaded"}"#;
+        assert!(matches!(
+            classify_line(line),
+            Classified::Event(PlayerEvent::Started)
+        ));
+        assert!(parse_response(line, 0).is_none());
+    }
+
+    #[test]
+    fn send_command_buffers_event_ahead_of_matching_reply() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "termplay-ipc-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let path_client = path.clone();
+        let client = std::thread::spawn(move || {
+            MpvIpc::connect(&path_client, Duration::from_secs(2)).unwrap()
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut ipc = client.join().unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            let mut got = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline && !got.contains(&b'\n') {
+                match server.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                    Err(e) if super::is_retryable(e.kind()) => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(_) => break,
+                }
+            }
+            let msg = "{\"event\":\"file-loaded\"}\n{\"error\":\"success\",\"request_id\":0}\n";
+            let _ = server.write_all(msg.as_bytes());
+            let _ = server.flush();
+            std::thread::sleep(Duration::from_millis(50));
+        });
+
+        let resp = ipc
+            .send_command(&[str_arg("get_property"), str_arg("pause")])
+            .unwrap();
+        assert_eq!(resp["error"], "success");
+        assert_eq!(ipc.poll_events(), vec![PlayerEvent::Started]);
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

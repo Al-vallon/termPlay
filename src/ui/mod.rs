@@ -56,10 +56,22 @@ pub fn render(frame: &mut Frame, state: &AppState) {
 fn render_left(frame: &mut Frame, area: Option<Rect>, state: &AppState, theme: &Theme) {
     let Some(area) = area else { return };
     let items = vec![
-        ListItem::new("• mock"),
-        ListItem::new("• (local later)"),
-        ListItem::new("• (youtube later)"),
-        ListItem::new("• (radio later)"),
+        ListItem::new(Line::from(Span::styled(
+            "• mock",
+            Style::default().fg(theme.cyan),
+        ))),
+        ListItem::new(Line::from(Span::styled(
+            "• (local later)",
+            Style::default().fg(theme.dim),
+        ))),
+        ListItem::new(Line::from(Span::styled(
+            "• (youtube later)",
+            Style::default().fg(theme.violet),
+        ))),
+        ListItem::new(Line::from(Span::styled(
+            "• (radio later)",
+            Style::default().fg(theme.dim),
+        ))),
     ];
     let list = list_widget("sources", items, focused(state.focus, Focus::Left), theme);
     let mut st = ListState::default().with_selected(Some(0));
@@ -90,13 +102,15 @@ fn render_center(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
     // search line
     let search = if state.mode == UiMode::Search {
         format!("/{}", state.search_query)
+    } else if state.mode == UiMode::Normal && !state.results_query.is_empty() {
+        format!("results for '{}'", state.results_query)
     } else if state.mode == UiMode::Normal {
-        "press / to search (milestone-1 hook)".to_string()
+        "press / to search, /help for commands".to_string()
     } else {
         String::new()
     };
     frame.render_widget(
-        Paragraph::new(Span::styled(search, Style::default().fg(theme.dim))),
+        Paragraph::new(Span::styled(search, Style::default().fg(theme.violet))),
         chunks[0],
     );
 
@@ -106,9 +120,9 @@ fn render_center(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
         .iter()
         .map(|t| {
             ListItem::new(Line::from(vec![
-                Span::styled(t.title.clone(), Style::default().fg(theme.fg)),
+                Span::styled(t.title.clone(), Style::default().fg(theme.accent)),
                 Span::raw("  "),
-                Span::styled(t.artist_line(), Style::default().fg(theme.dim)),
+                Span::styled(t.artist_line(), Style::default().fg(theme.cyan)),
             ]))
         })
         .collect();
@@ -145,11 +159,11 @@ fn render_right(frame: &mut Frame, area: Option<Rect>, state: &AppState, theme: 
             };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{marker} "), Style::default().fg(theme.ok)),
-                Span::styled(e.track.title.clone(), Style::default().fg(theme.fg)),
+                Span::styled(e.track.title.clone(), Style::default().fg(theme.accent)),
                 Span::raw("  "),
                 Span::styled(
                     widgets::fmt_dur_opt(e.track.duration),
-                    Style::default().fg(theme.dim),
+                    Style::default().fg(theme.cyan),
                 ),
             ]))
         })
@@ -204,6 +218,7 @@ fn render_bottom(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
             simulated: state.simulated,
             spectrum_simulated: state.spectrum.simulated,
             spectrum_enabled: state.visualizer_enabled,
+            capture_note: &state.capture_note,
         },
     );
 }

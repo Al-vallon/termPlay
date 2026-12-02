@@ -7,6 +7,12 @@ use crate::core::model::resource_for;
 use crate::core::player::{PlaybackStatus, PlayerCommand, PlayerEvent, Volume};
 use crate::core::state::{AppState, Focus, PlaybackState, UiMode};
 
+/// `/help` in the search box opens the command list instead of yt-dlp.
+pub(crate) fn is_help_query(query: &str) -> bool {
+    let q = query.trim().trim_start_matches('/');
+    !q.is_empty() && q.eq_ignore_ascii_case("help")
+}
+
 pub fn update(state: &mut AppState, event: AppEvent) -> Effects {
     match event {
         AppEvent::Resize { width, height } => {
@@ -86,10 +92,15 @@ fn apply_command(state: &mut AppState, cmd: Command) -> Effects {
             Effects::none()
         }
         Command::SearchSubmit => {
-            // M5.1: `app` performs search (`on_search`) using query BEFORE this
-            // clears it; `update` itself stays pure. M1 hook upgraded.
-            state.mode = UiMode::Normal;
+            // `/help` opens the command list. `app` skips yt-dlp for that query.
+            let help = is_help_query(&state.search_query);
             state.search_query.clear();
+            if help {
+                state.mode = UiMode::Help;
+                state.status_line = "/help — Esc to close".into();
+            } else {
+                state.mode = UiMode::Normal;
+            }
             Effects::none()
         }
         Command::SearchCancel => {
@@ -285,7 +296,7 @@ fn apply_player_event(state: &mut AppState, event: PlayerEvent) -> Effects {
 mod tests {
     use super::*;
     use crate::core::event::Command;
-    use crate::core::state::AppState;
+    use crate::core::state::{AppState, UiMode};
 
     fn app() -> AppState {
         AppState::new_mock()
@@ -431,5 +442,17 @@ mod tests {
         update(&mut s, AppEvent::Input(Command::SearchInput('a')));
         update(&mut s, AppEvent::Input(Command::SearchSubmit));
         assert_eq!(s.mode, UiMode::Normal);
+    }
+
+    #[test]
+    fn slash_help_opens_the_command_list() {
+        let mut s = app();
+        update(&mut s, AppEvent::Input(Command::Search));
+        for c in ['h', 'e', 'l', 'p'] {
+            update(&mut s, AppEvent::Input(Command::SearchInput(c)));
+        }
+        update(&mut s, AppEvent::Input(Command::SearchSubmit));
+        assert_eq!(s.mode, UiMode::Help);
+        assert!(s.search_query.is_empty());
     }
 }

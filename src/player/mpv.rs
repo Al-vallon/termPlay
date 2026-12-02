@@ -157,9 +157,12 @@ impl MpvPlayer {
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.send(PlayerCommand::Shutdown);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        // `shutdown` already joined the thread and took the handle.
+        if self.handle.is_some() {
+            let _ = self.cmd_tx.send(PlayerCommand::Shutdown);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
         }
         let _ = std::fs::remove_dir_all(&self.sock_dir);
     }
@@ -284,7 +287,7 @@ fn mpv_loop(
     pid_tx: Sender<u32>,
 ) {
     // initial spawn
-    let mut spawned = match spawn_child(&mpv_path, &sock_dir, &sock_path, &pid_tx) {
+    let spawned = match spawn_child(&mpv_path, &sock_dir, &sock_path, &pid_tx) {
         Ok(s) => s,
         Err(e) => {
             let _ = event_tx.send(PlayerEvent::Error(e));
@@ -303,88 +306,136 @@ fn mpv_loop(
     let mut paused = false;
     let mut volume: u8 = 80;
     let mut restarts: u32 = 0;
+    let mut gave_up = false;
+    let mut next_restart: Option<Instant> = None;
+    let mut spawned = Some(spawned);
 
     loop {
         let mut shutdown = false;
 
-        // drain pending commands
+        // drain pending commands. A dead child is not talked to.
         while let Ok(cmd) = cmd_rx.try_recv() {
             if cmd == PlayerCommand::Shutdown {
                 shutdown = true;
                 break;
             }
-            handle_command(
-                &mut spawned.ipc,
-                &event_tx,
-                cmd,
-                &mut current_target,
-                &mut paused,
-                &mut volume,
-            );
+            if let Some(live) = spawned.as_mut() {
+                handle_command(
+                    &mut live.ipc,
+                    &event_tx,
+                    cmd,
+                    &mut current_target,
+                    &mut paused,
+                    &mut volume,
+                );
+            } else {
+                remember_command(&cmd, &mut current_target, &mut paused, &mut volume);
+                if gave_up {
+                    let _ = event_tx.send(PlayerEvent::Error(PlayerError::ProcessTerminated));
+                }
+            }
         }
 
         if shutdown {
             break;
         }
 
-        // async mpv events
-        for ev in spawned.ipc.poll_events() {
-            match ev {
-                PlayerEvent::Paused => paused = true,
-                PlayerEvent::Resumed => paused = false,
-                _ => {}
+        let mut died = false;
+        if let Some(live) = spawned.as_mut() {
+            for ev in live.ipc.poll_events() {
+                match ev {
+                    PlayerEvent::Paused => paused = true,
+                    PlayerEvent::Resumed => paused = false,
+                    _ => {}
+                }
+                let _ = event_tx.send(ev);
             }
-            let _ = event_tx.send(ev);
+            died = match live.child.try_wait() {
+                Ok(Some(_)) | Err(_) => true,
+                Ok(None) => false,
+            };
+        }
+        if died {
+            if let Some(mut dead) = spawned.take() {
+                let _ = event_tx.send(PlayerEvent::ProcessTerminated);
+                kill_child(&mut dead.child);
+            }
+            if restarts >= MAX_RESTARTS {
+                gave_up = true;
+                next_restart = None;
+                let _ = event_tx.send(PlayerEvent::Error(PlayerError::ProcessTerminated));
+            } else {
+                next_restart = Some(Instant::now() + RESTART_BACKOFF);
+            }
         }
 
-        // unexpected termination + bounded recovery
-        if let Ok(Some(_status)) = spawned.child.try_wait() {
-            let _ = event_tx.send(PlayerEvent::ProcessTerminated);
-            if restarts < MAX_RESTARTS {
-                restarts += 1;
-                kill_child(&mut spawned.child);
-                std::thread::sleep(RESTART_BACKOFF);
-                match spawn_child(&mpv_path, &sock_dir, &sock_path, &pid_tx) {
-                    Ok(new) => {
-                        spawned = new;
-                        // restore playback state
-                        if let Some(target) = &current_target {
-                            let _ = spawned.ipc.send_command(&[
-                                str_arg("loadfile"),
-                                str_arg(target),
-                                str_arg("replace"),
-                            ]);
-                            let _ = spawned.ipc.send_command(&[
-                                str_arg("set_property"),
-                                str_arg("pause"),
-                                bool_arg(paused),
-                            ]);
-                            let _ = spawned.ipc.send_command(&[
-                                str_arg("set_property"),
-                                str_arg("volume"),
-                                num_arg(volume as f64),
-                            ]);
-                        }
-                        let _ = event_tx.send(PlayerEvent::Reconnected);
-                    }
-                    Err(e) => {
-                        let _ = event_tx.send(PlayerEvent::Error(e));
+        // Respawn only from a fresh process. A failed spawn does not keep
+        // the previous `Spawned` (its child is already reaped).
+        if spawned.is_none() && !gave_up && next_restart.is_some_and(|when| Instant::now() >= when)
+        {
+            restarts += 1;
+            match spawn_child(&mpv_path, &sock_dir, &sock_path, &pid_tx) {
+                Ok(mut new) => {
+                    restore_playback(&mut new.ipc, current_target.as_deref(), paused, volume);
+                    spawned = Some(new);
+                    next_restart = None;
+                    let _ = event_tx.send(PlayerEvent::Reconnected);
+                }
+                Err(e) => {
+                    let _ = event_tx.send(PlayerEvent::Error(e));
+                    if restarts >= MAX_RESTARTS {
+                        gave_up = true;
+                        next_restart = None;
+                        let _ = event_tx.send(PlayerEvent::Error(PlayerError::ProcessTerminated));
+                    } else {
+                        next_restart = Some(Instant::now() + RESTART_BACKOFF);
                     }
                 }
-            } else {
-                let _ = event_tx.send(PlayerEvent::Error(PlayerError::ProcessTerminated));
             }
         }
 
         std::thread::sleep(Duration::from_millis(4));
     }
 
-    // cleanup
-    let _ = spawned.ipc.send_command_no_wait(&[str_arg("quit")]);
-    kill_child(&mut spawned.child);
-    let _ = spawned.child.wait();
-    let _ = std::fs::remove_file(&sock_path);
+    if let Some(mut live) = spawned.take() {
+        let _ = live.ipc.send_command_no_wait(&[str_arg("quit")]);
+        kill_child(&mut live.child);
+        let _ = std::fs::remove_file(&sock_path);
+    }
     cleanup_dir(&sock_dir);
+}
+
+fn restore_playback(ipc: &mut MpvIpc, target: Option<&str>, paused: bool, volume: u8) {
+    let Some(target) = target else {
+        return;
+    };
+    let _ = ipc.send_command(&[str_arg("loadfile"), str_arg(target), str_arg("replace")]);
+    let _ = ipc.send_command(&[str_arg("set_property"), str_arg("pause"), bool_arg(paused)]);
+    let _ = ipc.send_command(&[
+        str_arg("set_property"),
+        str_arg("volume"),
+        num_arg(volume as f64),
+    ]);
+}
+
+fn remember_command(
+    cmd: &PlayerCommand,
+    current_target: &mut Option<String>,
+    paused: &mut bool,
+    volume: &mut u8,
+) {
+    match cmd {
+        PlayerCommand::Load(resource) => {
+            *current_target = Some(resource.target.clone());
+            *paused = false;
+        }
+        PlayerCommand::Play | PlayerCommand::Resume => *paused = false,
+        PlayerCommand::Pause => *paused = true,
+        PlayerCommand::TogglePause => *paused = !*paused,
+        PlayerCommand::Stop => *current_target = None,
+        PlayerCommand::SetVolume(v) => *volume = v.percent(),
+        _ => {}
+    }
 }
 
 struct Spawned {
@@ -399,7 +450,7 @@ fn spawn_child(
     pid_tx: &Sender<u32>,
 ) -> Result<Spawned, PlayerError> {
     let _ = std::fs::remove_file(sock_path);
-    let child = Command::new(mpv_path) // no shell
+    let mut child = Command::new(mpv_path) // no shell
         .args(mpv_args(sock_path))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -408,8 +459,17 @@ fn spawn_child(
         .map_err(|e| PlayerError::Unavailable(format!("spawn mpv: {e}")))?;
 
     let _ = pid_tx.send(child.id());
-    wait_for_socket(sock_path, SOCKET_WAIT)?;
-    let mut ipc = MpvIpc::connect(sock_path, DEFAULT_TIMEOUT)?;
+    if let Err(e) = wait_for_socket(sock_path, SOCKET_WAIT) {
+        kill_child(&mut child);
+        return Err(e);
+    }
+    let mut ipc = match MpvIpc::connect(sock_path, DEFAULT_TIMEOUT) {
+        Ok(ipc) => ipc,
+        Err(e) => {
+            kill_child(&mut child);
+            return Err(e);
+        }
+    };
 
     // observe properties (id + name)
     for (i, name) in OBSERVED.iter().enumerate() {

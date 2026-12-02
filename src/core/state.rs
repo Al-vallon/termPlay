@@ -140,6 +140,23 @@ pub struct AppState {
     pub unicode: bool,
     /// `[visualizer].enabled`
     pub visualizer_enabled: bool,
+    /// What the center list is showing.
+    pub origin: LibraryOrigin,
+    /// `yt-dlp` is on PATH, so YouTube search and playlists can run.
+    pub youtube_ready: bool,
+    /// Audio files found in `TERMPLAY_MUSIC_DIR`, even after a search replaces the list.
+    pub local_count: usize,
+    /// User asked for a video window. Off until `x` then Enter.
+    pub display_video: bool,
+}
+
+/// What filled [`AppState::library`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryOrigin {
+    YouTube,
+    Playlist,
+    Local,
+    Samples,
 }
 
 impl AppState {
@@ -174,6 +191,10 @@ impl AppState {
             no_color: false,
             unicode: true,
             visualizer_enabled: true,
+            origin: LibraryOrigin::Samples,
+            youtube_ready: false,
+            local_count: 0,
+            display_video: false,
         }
     }
 }
@@ -193,7 +214,9 @@ impl AppState {
         s.library = tracks;
         s.queue = Queue::new(entries);
         s.simulated = false;
-        s.status_line = "M2.1 — REAL mpv + local files. ? for help.".into();
+        s.origin = LibraryOrigin::Local;
+        s.local_count = s.library.len();
+        s.status_line = "local files — / to search YouTube, or paste a playlist URL".into();
         s
     }
 }

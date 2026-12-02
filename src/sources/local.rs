@@ -34,6 +34,8 @@ impl LocalSource {
             target: canonical.to_string_lossy().into_owned(),
             duration: None,
             temporary: false,
+            show_video: false,
+            audio_track: None,
         })
     }
 

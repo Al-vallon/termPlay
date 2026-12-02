@@ -152,6 +152,19 @@ pub fn bottom_bar(frame: &mut Frame, area: Rect, theme: &Theme, ctx: &BottomCtx<
         ),
         Span::raw("  "),
         Span::styled(ctx.title.to_string(), Style::default().fg(theme.dim)),
+        Span::raw("  "),
+        Span::styled(
+            if ctx.show_video {
+                "[x] display video"
+            } else {
+                "[ ] display video"
+            },
+            Style::default().fg(if ctx.show_video {
+                theme.violet
+            } else {
+                theme.dim
+            }),
+        ),
     ]);
     frame.render_widget(Paragraph::new(info), parts[2]);
 
@@ -176,6 +189,8 @@ pub struct BottomCtx<'a> {
     pub position: std::time::Duration,
     pub duration: Option<std::time::Duration>,
     pub volume: u8,
+    /// Checkbox. Off until the user presses `x`, then Enter reloads with video.
+    pub show_video: bool,
     pub spectrum_bands: &'a [f32],
     /// player backend simulated (M1) vs real (M2.1 mpv)
     pub simulated: bool,

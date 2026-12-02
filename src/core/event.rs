@@ -76,6 +76,8 @@ pub enum Command {
     // horizontal focus helpers
     FocusLeft,
     FocusRight,
+    /// Check or uncheck "display video". Enter applies it to the selected track.
+    ToggleDisplayVideo,
 }
 
 /// Events delivered to the pure reducer.

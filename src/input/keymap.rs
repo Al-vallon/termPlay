@@ -89,6 +89,7 @@ impl Keymap {
             KeyCode::Char('/') => Command::Search,
             KeyCode::Char('?') => Command::Help,
             KeyCode::Char('t') => Command::CycleTheme,
+            KeyCode::Char('x') | KeyCode::Char('X') => Command::ToggleDisplayVideo,
             KeyCode::Char('j') | KeyCode::Down => Command::Down,
             KeyCode::Char('k') | KeyCode::Up => Command::Up,
             KeyCode::Char('h') | KeyCode::Left => Command::Left,
@@ -165,14 +166,15 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("k / ↑", "up"),
     ("h / ←", "left panel"),
     ("l / →", "right panel"),
-    ("Enter", "select"),
+    ("Enter", "play — applies display video"),
     ("Space", "pause/resume"),
     ("n", "next"),
     ("p", "previous"),
     ("+ / -", "volume up/down"),
-    ("/", "search youtube + local"),
+    ("/", "youtube search or playlist URL"),
     ("?", "help"),
     ("t", "cycle theme"),
+    ("x", "check display video"),
     ("q", "quit"),
     ("Ctrl-C", "quit"),
 ];
@@ -245,6 +247,10 @@ mod tests {
         assert_eq!(
             km.map_key(key(KeyCode::Char('q')), UiMode::Normal),
             Command::Quit
+        );
+        assert_eq!(
+            km.map_key(key(KeyCode::Char('x')), UiMode::Normal),
+            Command::ToggleDisplayVideo
         );
         assert_eq!(
             km.map_key(key(KeyCode::Char('/')), UiMode::Normal),

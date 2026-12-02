@@ -41,6 +41,26 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(25);
 /// yt-dlp `-f bestaudio`. Audio-only. (Not a plugin; isolated.)
 pub const BESTAUDIO_FORMAT: &str = "bestaudio";
 
+/// Progressive or DASH pair. Height cap keeps the window reasonable.
+pub const VIDEO_FORMAT: &str = "bv*[height<=1080]+ba/b";
+
+/// Video+audio argv. No `--no-video` (that would drop the picture). No shell.
+pub fn ytdlp_video_args(url: &str) -> Vec<String> {
+    vec![
+        "--no-config".into(),
+        "--no-cache-dir".into(),
+        "--no-cookies".into(),
+        "--no-warnings".into(),
+        "--no-playlist".into(),
+        "--skip-download".into(),
+        "--dump-single-json".into(),
+        "--format".into(),
+        VIDEO_FORMAT.into(),
+        "--".into(),
+        url.into(),
+    ]
+}
+
 /// Build safe argv. **No shell.** `url` after `--`.
 pub fn ytdlp_args(url: &str) -> Vec<String> {
     vec![
@@ -128,6 +148,38 @@ impl YtDlp {
             .map_err(|e| PlayerError::LoadFailed(format!("yt-dlp json: {e}")))?;
         parse_audio_resource(&json)
     }
+
+    /// Resolve a URL to a video window plus audio. Falls back to audio-only
+    /// when the page has no picture. `show_video` stays false in that case.
+    pub fn resolve_video_with_cancel(
+        &self,
+        url: &str,
+        cancel: &Cancellation,
+    ) -> Result<PlaybackResource, SourceError> {
+        if cancel.is_cancelled() {
+            return Err(PlayerError::Other("cancelled".into()));
+        }
+        if !self.available() {
+            return Err(PlayerError::Unavailable("yt-dlp not found".into()));
+        }
+        let child = Command::new(&self.path)
+            .args(ytdlp_video_args(url))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| PlayerError::Unavailable(format!("spawn yt-dlp: {e}")))?;
+        let output = capture_stdout(child, cancel, self.timeout)?;
+        if !output.status.success() {
+            return Err(PlayerError::Unavailable(format!(
+                "yt-dlp exit {}",
+                output.status.code().unwrap_or(-1)
+            )));
+        }
+        let json: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|e| PlayerError::LoadFailed(format!("yt-dlp json: {e}")))?;
+        parse_video_resource(&json)
+    }
 }
 
 impl YtDlp {
@@ -146,7 +198,23 @@ impl YtDlp {
         limit: usize,
         cancel: &Cancellation,
     ) -> Result<Vec<crate::core::model::Track>, SourceError> {
-        let json = self.run_json(ytdlp_search_args(query, limit), cancel)?;
+        self.search_page_with_cancel(query, 1, limit, cancel)
+    }
+
+    /// One slice of a YouTube search. `start` is 1-based. yt-dlp walks from the
+    /// first hit, so a later page uses a longer timeout than a single resolve.
+    pub fn search_page_with_cancel(
+        &self,
+        query: &str,
+        start: usize,
+        end: usize,
+        cancel: &Cancellation,
+    ) -> Result<Vec<crate::core::model::Track>, SourceError> {
+        let mut wide = self.clone();
+        if wide.timeout < Duration::from_secs(60) {
+            wide.timeout = Duration::from_secs(60);
+        }
+        let json = wide.run_json(ytdlp_search_page_args(query, start, end), cancel)?;
         Ok(parse_tracks(&json))
     }
 
@@ -240,6 +308,8 @@ pub fn parse_audio_resource(json: &Value) -> Result<PlaybackResource, SourceErro
         target: stream,
         duration,
         temporary: true, // stream URLs are temporary
+        show_video: false,
+        audio_track: None,
     })
 }
 
@@ -323,23 +393,114 @@ fn bestaudio_url(json: &Value) -> Option<String> {
     best.map(|(_, u)| u)
 }
 
+/// Video URL plus an optional separate audio URL. `None` when the JSON has no picture.
+pub fn video_streams(json: &Value) -> Option<(String, Option<String>)> {
+    let requested = json
+        .get("requested_formats")
+        .and_then(Value::as_array)
+        .map(|items| items.as_slice())
+        .unwrap_or(&[]);
+    let mut video = None;
+    let mut audio = None;
+    let mut progressive = None;
+    for f in requested {
+        classify_format(f, &mut video, &mut audio, &mut progressive);
+    }
+    if video.is_none() && progressive.is_none() {
+        if let Some(formats) = json.get("formats").and_then(Value::as_array) {
+            for f in formats {
+                classify_format(f, &mut video, &mut audio, &mut progressive);
+            }
+        }
+    }
+    if let Some(video) = video {
+        if !is_youtube_page(&video) {
+            let audio = audio.filter(|u| !is_youtube_page(u));
+            return Some((video, audio));
+        }
+    }
+    progressive
+        .filter(|u| !is_youtube_page(u))
+        .map(|url| (url, None))
+}
+
+fn classify_format(
+    f: &Value,
+    video: &mut Option<String>,
+    audio: &mut Option<String>,
+    progressive: &mut Option<String>,
+) {
+    let url = match f.get("url").and_then(Value::as_str) {
+        Some(u) if !u.is_empty() => u.to_string(),
+        _ => return,
+    };
+    let vcodec = f.get("vcodec").and_then(Value::as_str).unwrap_or("none");
+    let acodec = f.get("acodec").and_then(Value::as_str).unwrap_or("none");
+    let has_video = !vcodec.is_empty() && vcodec != "none";
+    let has_audio = !acodec.is_empty() && acodec != "none";
+    if has_video && has_audio && progressive.is_none() {
+        *progressive = Some(url);
+    } else if has_video && video.is_none() {
+        *video = Some(url);
+    } else if has_audio && !has_video && audio.is_none() {
+        *audio = Some(url);
+    }
+}
+
+fn parse_video_resource(json: &Value) -> Result<PlaybackResource, SourceError> {
+    let duration = json
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .map(Duration::from_secs_f64);
+    let Some((video, audio)) = video_streams(json) else {
+        let mut audio_only = parse_audio_resource(json)?;
+        audio_only.show_video = false;
+        return Ok(audio_only);
+    };
+    Ok(PlaybackResource {
+        kind: PlaybackResourceKind::Url,
+        target: video,
+        duration,
+        temporary: true,
+        show_video: true,
+        audio_track: audio,
+    })
+}
+
+/// Safety cap so a scroll loop cannot ask yt-dlp for millions of hits.
+pub const SEARCH_HARD_CAP: usize = 5_000;
+
 /// `ytsearch{limit}:query` argv. Flat-playlist. No shell. No `--no-playlist`.
 pub fn ytdlp_search_args(query: &str, limit: usize) -> Vec<String> {
-    let limit = limit.clamp(1, 100);
+    ytdlp_search_page_args(query, 1, limit)
+}
+
+/// Search slice. `--playlist-start` / `--playlist-end` are 1-based and inclusive.
+pub fn ytdlp_search_page_args(query: &str, start: usize, end: usize) -> Vec<String> {
+    let start = start.max(1).min(SEARCH_HARD_CAP);
+    let end = end.max(start).min(SEARCH_HARD_CAP);
     vec![
         "--no-config".into(),
         "--no-cache-dir".into(),
         "--no-cookies".into(),
         "--no-warnings".into(),
         "--flat-playlist".into(),
+        "--playlist-start".into(),
+        start.to_string(),
+        "--playlist-end".into(),
+        end.to_string(),
         "--no-video".into(),
         "--skip-download".into(),
         "--dump-single-json".into(),
-        // `ytsearchN:` prefix; query passed as single argv (no shell)
         "--".into(),
-        format!("ytsearch{limit}:{query}"),
+        format!("ytsearch{end}:{query}"),
     ]
 }
+
+/// How many playlist entries a paste loads. Keeps a long playlist inside the
+/// yt-dlp timeout instead of failing with an empty list.
+pub const PLAYLIST_TRACK_LIMIT: usize = 200;
 
 /// Playlist argv. `--flat-playlist`, **not** `--no-playlist`. No shell.
 pub fn ytdlp_playlist_args(url: &str) -> Vec<String> {
@@ -349,6 +510,8 @@ pub fn ytdlp_playlist_args(url: &str) -> Vec<String> {
         "--no-cookies".into(),
         "--no-warnings".into(),
         "--flat-playlist".into(),
+        "--playlist-end".into(),
+        PLAYLIST_TRACK_LIMIT.to_string(),
         "--no-video".into(),
         "--skip-download".into(),
         "--dump-single-json".into(),
@@ -532,6 +695,27 @@ mod tests {
         assert!(a.iter().any(|s| s == "--no-config"));
         assert!(a.iter().any(|s| s == "--no-cookies"));
         assert!(a.iter().any(|s| s == "--no-playlist"));
+        let page = ytdlp_search_page_args("daft punk", 51, 100);
+        assert!(page.iter().any(|s| s == "51"));
+        assert!(page.iter().any(|s| s == "100"));
+        assert!(page.iter().any(|s| s == "ytsearch100:daft punk"));
+        let video = ytdlp_video_args("https://www.youtube.com/watch?v=x");
+        assert!(video.iter().any(|s| s == VIDEO_FORMAT));
+        assert!(!video.iter().any(|s| s == "--no-video"));
+        let streams = video_streams(&serde_json::json!({
+            "requested_formats": [
+                {"url": "https://cdn.example/v", "vcodec": "avc1", "acodec": "none"},
+                {"url": "https://cdn.example/a", "vcodec": "none", "acodec": "opus"}
+            ]
+        }));
+        assert_eq!(
+            streams.as_ref().map(|(v, a)| (v.as_str(), a.as_deref())),
+            Some(("https://cdn.example/v", Some("https://cdn.example/a")))
+        );
+        let playlist = ytdlp_playlist_args("https://www.youtube.com/playlist?list=abc");
+        assert!(playlist.iter().any(|s| s == "--flat-playlist"));
+        assert!(playlist.iter().any(|s| s == "--playlist-end"));
+        assert!(!playlist.iter().any(|s| s == "--no-playlist"));
         assert!(a.iter().any(|s| s == "--no-video"));
         assert!(a.iter().any(|s| s == "bestaudio"));
         assert!(a.iter().any(|s| s == "--dump-single-json"));

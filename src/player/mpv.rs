@@ -27,6 +27,7 @@ use crate::core::player::{
 };
 
 use super::ipc::{MpvIpc, bool_arg, num_arg, str_arg};
+use serde_json::{Map, Value};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
 const SOCKET_WAIT: Duration = Duration::from_secs(3);
@@ -44,12 +45,13 @@ const OBSERVED: &[&str] = &[
     "metadata", // M6 ICY
 ];
 
-/// mpv args. **No shell.** `--no-video` + `--audio-display=no` (audio-only,
-/// minimal bandwidth); `--idle`; `--no-config`; private `--input-ipc-server`.
+/// mpv args. **No shell.** `--vid=no` keeps the window closed until a load
+/// sets `vid=auto`. `--audio-display=no` (no cover art); `--idle`; `--no-config`;
+/// private `--input-ipc-server`.
 pub fn mpv_args(socket: &Path) -> Vec<String> {
     vec![
         "--idle".into(),
-        "--no-video".into(),
+        "--vid=no".into(),      // no window until a load asks for vid=auto
         "--ao=pipewire".into(), // M7.2: per-app PipeWire node
         "--audio-display=no".into(),
         "--no-terminal".into(),
@@ -549,12 +551,22 @@ fn handle_command(
                 return;
             }
             *current_target = Some(resource.target.clone());
-            // `target` passed as JSON string in argv-array; **no shell**.
-            match ipc.send_command(&[
+            let mut args = vec![
                 str_arg("loadfile"),
                 str_arg(&resource.target),
                 str_arg("replace"),
-            ]) {
+                Value::from(-1),
+            ];
+            let mut opts = Map::new();
+            opts.insert(
+                "vid".into(),
+                Value::String(if resource.show_video { "auto" } else { "no" }.into()),
+            );
+            if let Some(audio) = &resource.audio_track {
+                opts.insert("audio-file".into(), Value::String(audio.clone()));
+            }
+            args.push(Value::Object(opts));
+            match ipc.send_command(&args) {
                 Ok(_) => {
                     let _ = ipc.send_command(&[
                         str_arg("set_property"),
@@ -620,7 +632,8 @@ mod tests {
     #[test]
     fn mpv_args_are_safe_and_audio_only() {
         let a = mpv_args(Path::new("/tmp/x.sock"));
-        assert!(a.iter().any(|s| s == "--no-video"));
+        assert!(a.iter().any(|s| s == "--vid=no"));
+        assert!(!a.iter().any(|s| s == "--no-video"));
         assert!(a.iter().any(|s| s == "--audio-display=no"));
         assert!(a.iter().any(|s| s == "--idle"));
         assert!(a.iter().any(|s| s.starts_with("--input-ipc-server=")));

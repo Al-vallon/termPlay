@@ -123,6 +123,15 @@ fn apply_command(state: &mut AppState, cmd: Command) -> Effects {
             state.status_line = format!("theme: {}", state.theme_kind.label());
             Effects::none()
         }
+        Command::ToggleDisplayVideo => {
+            state.display_video = !state.display_video;
+            state.status_line = if state.display_video {
+                "display video on — Enter to apply".into()
+            } else {
+                "display video off — Enter to apply".into()
+            };
+            Effects::none()
+        }
     }
 }
 
@@ -423,6 +432,18 @@ mod tests {
         let start = s.theme_kind;
         update(&mut s, AppEvent::Input(Command::CycleTheme));
         assert_ne!(s.theme_kind, start);
+    }
+
+    #[test]
+    fn display_video_toggles_without_loading() {
+        let mut s = app();
+        assert!(!s.display_video);
+        let fx = update(&mut s, AppEvent::Input(Command::ToggleDisplayVideo));
+        assert!(s.display_video);
+        assert!(fx.player.is_empty());
+        assert!(s.status_line.contains("Enter"));
+        update(&mut s, AppEvent::Input(Command::ToggleDisplayVideo));
+        assert!(!s.display_video);
     }
 
     #[test]

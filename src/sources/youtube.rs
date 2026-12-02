@@ -52,6 +52,17 @@ impl YouTubeSource {
         self.ytdlp.search_with_cancel(query, limit, cancel)
     }
 
+    pub fn search_page_with_cancel(
+        &self,
+        query: &str,
+        start: usize,
+        end: usize,
+        cancel: &Cancellation,
+    ) -> Result<Vec<Track>, SourceError> {
+        self.ytdlp
+            .search_page_with_cancel(query, start, end, cancel)
+    }
+
     /// YouTube playlist → `Playlist`. `Source::Playlist`. no shell.
     pub fn resolve_playlist(&self, url: &str) -> Result<Playlist, SourceError> {
         self.resolve_playlist_with_cancel(url, &Cancellation::new())

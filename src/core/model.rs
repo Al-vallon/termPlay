@@ -154,6 +154,10 @@ pub struct PlaybackResource {
     pub duration: Option<Duration>,
     /// Temporary URLs (e.g. future YouTube) may expire; flagged here.
     pub temporary: bool,
+    /// Open an mpv video window for this load. Off unless the user asked.
+    pub show_video: bool,
+    /// Separate audio URL when `target` is a video-only stream (YouTube DASH).
+    pub audio_track: Option<String>,
 }
 
 impl PlaybackResource {
@@ -163,6 +167,8 @@ impl PlaybackResource {
             target: target.into(),
             duration,
             temporary: false,
+            show_video: false,
+            audio_track: None,
         }
     }
 }
@@ -188,5 +194,7 @@ pub fn resource_for(entry: &QueueEntry) -> PlaybackResource {
         target,
         duration: entry.track.duration,
         temporary,
+        show_video: false,
+        audio_track: None,
     }
 }

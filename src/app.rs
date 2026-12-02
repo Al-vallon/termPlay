@@ -25,7 +25,10 @@ use crate::visualization::SimulatedSpectrum;
 pub type Term = Terminal<CrosstermBackend<Stdout>>;
 
 const POLL: Duration = Duration::from_millis(16);
-const YOUTUBE_SEARCH_LIMIT: usize = 50;
+/// First screen, and each further screen loaded by scrolling near the bottom.
+const YOUTUBE_PAGE_SIZE: usize = 50;
+/// Start the next page while this many rows are still below the cursor.
+const YOUTUBE_PREFETCH: usize = 8;
 
 #[derive(Debug)]
 pub enum AppError {
@@ -77,12 +80,25 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
         Err(_) => (Box::new(SimulatedPlayer::new()), false), // fallback
     };
     let mut state = if mpv_ok && has_local {
-        AppState::new_local(local_tracks)
+        AppState::new_local(local_tracks.clone())
     } else {
         AppState::new_mock()
     };
     // `simulated` label: only truly simulated backend is `SimulatedPlayer`
     state.simulated = !mpv_ok;
+    state.youtube_ready = mpv_ok && crate::sources::ytdlp::YtDlp::new().available();
+    state.local_count = if has_local { local_tracks.len() } else { 0 };
+    // Mock titles are not a source. With mpv, start empty and search YouTube.
+    if mpv_ok && !has_local {
+        state.library.clear();
+        state.queue = crate::core::queue::Queue::new(Vec::new());
+        state.origin = crate::core::state::LibraryOrigin::YouTube;
+        state.status_line = if state.youtube_ready {
+            "YouTube — / to search, scroll for more, or paste a playlist URL".into()
+        } else {
+            "yt-dlp not found — YouTube search unavailable".into()
+        };
+    }
 
     // ---- M3 configuration (TOML; defaults; no persistence; no write) ----
     let config = crate::config::Config::load().unwrap_or_default();
@@ -112,7 +128,8 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
     let mut load_gate = LoadGate::new(load_tx);
     let mut search_generation: u64 = 0;
     let mut search_cancel = crate::sources::ytdlp::Cancellation::new();
-    let base_library = state.library.clone();
+    let mut pager = SearchPager::default();
+    let base_library = if has_local { local_tracks } else { Vec::new() };
     let mut capture = mpv_pid.map(crate::visualization::capture::PcmCapture::start);
     let mut capture_pid = mpv_pid;
     if mpv_ok && capture.is_none() {
@@ -155,13 +172,14 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
                     &search_tx,
                     &mut search_generation,
                     &mut search_cancel,
+                    &mut pager,
                 );
             }
             let fx = update(&mut state, ev);
-            apply(fx.player, &mut player, &mut load_gate);
+            apply(fx.player, &mut player, &mut load_gate, state.display_video);
         }
         let fx = update(&mut state, AppEvent::Tick);
-        apply(fx.player, &mut player, &mut load_gate);
+        apply(fx.player, &mut player, &mut load_gate, state.display_video);
 
         // ---- feed playback events back (separate channel) ----
         let mut mpv_died = false;
@@ -170,7 +188,7 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
                 mpv_died = true;
             }
             let fx = update(&mut state, AppEvent::Playback(pe));
-            apply(fx.player, &mut player, &mut load_gate);
+            apply(fx.player, &mut player, &mut load_gate, state.display_video);
         }
         if mpv_died {
             capture = None;
@@ -254,12 +272,12 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
                 Ok(r) => {
                     if let Err(e) = player.load(&r) {
                         let fx = update(&mut state, AppEvent::Playback(PlayerEvent::Error(e)));
-                        apply(fx.player, &mut player, &mut load_gate);
+                        apply(fx.player, &mut player, &mut load_gate, state.display_video);
                     }
                 }
                 Err(e) => {
                     let fx = update(&mut state, AppEvent::Playback(PlayerEvent::Error(e)));
-                    apply(fx.player, &mut player, &mut load_gate);
+                    apply(fx.player, &mut player, &mut load_gate, state.display_video);
                 }
             }
         }
@@ -269,8 +287,19 @@ pub fn run(terminal: &mut Term) -> Result<(), AppError> {
             if res.generation != search_generation {
                 continue;
             }
-            apply_search_result(&mut state, res, &base_library);
+            if res.append {
+                apply_search_page(&mut state, &mut pager, res);
+            } else {
+                apply_search_result(&mut state, res, &base_library, &mut pager);
+            }
         }
+        maybe_load_more(
+            &mut state,
+            &search_tx,
+            search_generation,
+            &search_cancel,
+            &mut pager,
+        );
 
         // re-read spectrum after updates (real PCM wins when available)
         state.spectrum = if has_real_pcm {
@@ -373,6 +402,7 @@ fn resolve_for_player_async(
     generation: u64,
     cancel: crate::sources::ytdlp::Cancellation,
     tx: &mpsc::Sender<LoadOutcome>,
+    show_video: bool,
 ) {
     use crate::core::model::PlaybackResourceKind;
     if r.kind == PlaybackResourceKind::Url && is_unresolved_youtube(&r.target) {
@@ -384,12 +414,22 @@ fn resolve_for_player_async(
                     return;
                 }
                 let y = crate::sources::ytdlp::YtDlp::new();
-                let result = match y.resolve_audio_with_cancel(&r.target, &cancel) {
-                    Ok(resolved) if is_playable_audio(&resolved) => Ok(resolved),
-                    Ok(_) => Err(PlayerError::LoadFailed(
-                        "yt-dlp did not return a playable audio URL".into(),
-                    )),
-                    Err(e) => Err(e),
+                let result = if show_video {
+                    match y.resolve_video_with_cancel(&r.target, &cancel) {
+                        Ok(resolved) if is_playable_audio(&resolved) => Ok(resolved),
+                        Ok(_) => Err(PlayerError::LoadFailed(
+                            "yt-dlp did not return a playable video URL".into(),
+                        )),
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    match y.resolve_audio_with_cancel(&r.target, &cancel) {
+                        Ok(resolved) if is_playable_audio(&resolved) => Ok(resolved),
+                        Ok(_) => Err(PlayerError::LoadFailed(
+                            "yt-dlp did not return a playable audio URL".into(),
+                        )),
+                        Err(e) => Err(e),
+                    }
                 };
                 if cancel.is_cancelled() {
                     return;
@@ -397,6 +437,10 @@ fn resolve_for_player_async(
                 let _ = tx.send(LoadOutcome { generation, result });
             });
     } else {
+        let mut r = r;
+        if show_video && r.kind == PlaybackResourceKind::File {
+            r.show_video = true;
+        }
         let _ = tx.send(LoadOutcome {
             generation,
             result: Ok(r),
@@ -404,13 +448,18 @@ fn resolve_for_player_async(
     }
 }
 
-fn apply(cmds: Vec<PlayerCommand>, player: &mut Box<dyn Player>, load_gate: &mut LoadGate) {
+fn apply(
+    cmds: Vec<PlayerCommand>,
+    player: &mut Box<dyn Player>,
+    load_gate: &mut LoadGate,
+    show_video: bool,
+) {
     for cmd in cmds {
         match cmd {
             PlayerCommand::Load(r) => {
                 // M5.2: never resolve yt-dlp on the UI thread.
                 let (generation, cancel) = load_gate.bump();
-                resolve_for_player_async(r, generation, cancel, &load_gate.tx);
+                resolve_for_player_async(r, generation, cancel, &load_gate.tx, show_video);
             }
             PlayerCommand::Play => {
                 let _ = player.play();
@@ -456,6 +505,34 @@ struct SearchResult {
     query: String,
     tracks: Vec<crate::core::model::Track>,
     from_youtube: bool,
+    /// Later page of the same query. Appended; the cursor stays put.
+    append: bool,
+    /// The page request failed. Existing rows stay.
+    failed: bool,
+}
+
+/// Scroll state for the current text search. Playlists and watch URLs do not page.
+struct SearchPager {
+    query: String,
+    /// How many hits this query has already asked yt-dlp for.
+    loaded: usize,
+    loading: bool,
+    exhausted: bool,
+    failures: u8,
+    retry_at: Instant,
+}
+
+impl Default for SearchPager {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            loaded: 0,
+            loading: false,
+            exhausted: true,
+            failures: 0,
+            retry_at: Instant::now(),
+        }
+    }
 }
 
 /// M5.2: kick off search on a worker thread; return immediately. The UI
@@ -466,6 +543,7 @@ fn on_search(
     tx: &mpsc::Sender<SearchResult>,
     generation: &mut u64,
     cancel: &mut crate::sources::ytdlp::Cancellation,
+    pager: &mut SearchPager,
 ) {
     let query = state.search_query.trim().to_string();
     if query.is_empty() || crate::core::update::is_help_query(&query) {
@@ -476,22 +554,24 @@ fn on_search(
     let generation = *generation;
     let job_cancel = crate::sources::ytdlp::Cancellation::new();
     *cancel = job_cancel.clone();
+    *pager = SearchPager {
+        query: query.clone(),
+        loaded: 0,
+        loading: true,
+        exhausted: false,
+        failures: 0,
+        retry_at: Instant::now(),
+    };
     state.status_line = format!("searching '{query}'…");
-    let tx = tx.clone();
-    let _ = std::thread::Builder::new()
-        .name("termplay-search".into())
-        .spawn(move || {
-            let (tracks, from_youtube) = search_worker(&query, &job_cancel);
-            if job_cancel.is_cancelled() {
-                return;
-            }
-            let _ = tx.send(SearchResult {
-                generation,
-                query,
-                tracks,
-                from_youtube,
-            });
-        });
+    spawn_search(
+        tx.clone(),
+        generation,
+        job_cancel,
+        query,
+        1,
+        YOUTUBE_PAGE_SIZE,
+        false,
+    );
 }
 
 /// Runs on the worker thread only.
@@ -522,13 +602,13 @@ fn search_worker(
         let src = crate::sources::YouTubeSource::new("");
         let q = query.split_once(':').map(|x| x.1).unwrap_or(query);
         (
-            src.search_limit_with_cancel(q, YOUTUBE_SEARCH_LIMIT, cancel)
+            src.search_limit_with_cancel(q, YOUTUBE_PAGE_SIZE, cancel)
                 .unwrap_or_default(),
             true,
         )
     } else {
         let src = crate::sources::YouTubeSource::new("");
-        match src.search_limit_with_cancel(query, YOUTUBE_SEARCH_LIMIT, cancel) {
+        match src.search_limit_with_cancel(query, YOUTUBE_PAGE_SIZE, cancel) {
             Ok(t) if !t.is_empty() => (t, true),
             _ => (Vec::new(), false),
         }
@@ -539,33 +619,64 @@ fn apply_search_result(
     state: &mut AppState,
     res: SearchResult,
     base_library: &[crate::core::model::Track],
+    pager: &mut SearchPager,
 ) {
     let mut tracks = res.tracks;
-    let mut from_youtube = res.from_youtube;
-    if tracks.is_empty() {
+    let from_youtube = res.from_youtube;
+    if tracks.is_empty() && !from_youtube {
         tracks = local_filter(base_library, &res.query);
-        from_youtube = false;
     }
     if tracks.is_empty() {
-        state.status_line = format!("no results for '{}'", res.query);
+        pager.loading = false;
+        pager.exhausted = true;
+        state.status_line = if from_youtube && is_playlist_url(&res.query) {
+            "playlist unavailable".into()
+        } else {
+            format!("no results for '{}'", res.query)
+        };
         return;
     }
     state.results_query = res.query.clone();
     state.library = tracks;
     rebuild_queue_from_library(state);
-    state.status_line = if from_youtube {
-        format!(
-            "youtube: {} result(s) for '{}'",
-            state.library.len(),
-            res.query
-        )
+    let playlist = from_youtube && is_playlist_url(&res.query);
+    state.origin = if playlist {
+        crate::core::state::LibraryOrigin::Playlist
+    } else if from_youtube {
+        crate::core::state::LibraryOrigin::YouTube
     } else {
-        format!(
-            "local: {} result(s) for '{}'",
-            state.library.len(),
-            res.query
-        )
+        crate::core::state::LibraryOrigin::Local
     };
+    let n = state.library.len();
+    state.status_line = if playlist {
+        let cap = crate::sources::ytdlp::PLAYLIST_TRACK_LIMIT;
+        if n >= cap {
+            format!("playlist: {n} tracks (limit {cap})")
+        } else {
+            format!("playlist: {n} tracks")
+        }
+    } else if from_youtube {
+        let more = is_text_search(&res.query) && n >= YOUTUBE_PAGE_SIZE;
+        if more {
+            format!(
+                "youtube: {n} result(s) for '{}' — scroll for more",
+                res.query
+            )
+        } else {
+            format!("youtube: {n} result(s) for '{}'", res.query)
+        }
+    } else {
+        format!("local: {n} result(s) for '{}'", res.query)
+    };
+    pager.loading = false;
+    if from_youtube && is_text_search(&res.query) {
+        pager.query = res.query;
+        pager.loaded = n;
+        pager.exhausted = n < YOUTUBE_PAGE_SIZE;
+        pager.failures = 0;
+    } else {
+        pager.exhausted = true;
+    }
 }
 
 fn local_filter(
@@ -605,6 +716,135 @@ fn is_playlist_url(q: &str) -> bool {
     q.contains("list=") || q.contains("/playlist")
 }
 
+/// A typed query, not a watch link and not a playlist URL.
+fn is_text_search(q: &str) -> bool {
+    !q.contains("youtube.com") && !q.contains("youtu.be") && !is_playlist_url(q)
+}
+
+fn spawn_search(
+    tx: mpsc::Sender<SearchResult>,
+    generation: u64,
+    cancel: crate::sources::ytdlp::Cancellation,
+    query: String,
+    start: usize,
+    end: usize,
+    append: bool,
+) {
+    let _ = std::thread::Builder::new()
+        .name("termplay-search".into())
+        .spawn(move || {
+            let (tracks, from_youtube, failed) = if append {
+                let src = crate::sources::YouTubeSource::new("");
+                match src.search_page_with_cancel(&query, start, end, &cancel) {
+                    Ok(tracks) => (tracks, true, false),
+                    Err(_) => (Vec::new(), true, true),
+                }
+            } else {
+                let (tracks, from_youtube) = search_worker(&query, &cancel);
+                (tracks, from_youtube, false)
+            };
+            if cancel.is_cancelled() {
+                return;
+            }
+            let _ = tx.send(SearchResult {
+                generation,
+                query,
+                tracks,
+                from_youtube,
+                append,
+                failed,
+            });
+        });
+}
+
+fn maybe_load_more(
+    state: &mut AppState,
+    tx: &mpsc::Sender<SearchResult>,
+    generation: u64,
+    cancel: &crate::sources::ytdlp::Cancellation,
+    pager: &mut SearchPager,
+) {
+    if pager.loading || pager.exhausted || Instant::now() < pager.retry_at {
+        return;
+    }
+    if state.origin != crate::core::state::LibraryOrigin::YouTube {
+        return;
+    }
+    if pager.query.is_empty() || state.results_query != pager.query || !is_text_search(&pager.query)
+    {
+        return;
+    }
+    let n = state.library.len();
+    if n == 0 || state.queue.selected + YOUTUBE_PREFETCH < n {
+        return;
+    }
+    let start = pager.loaded + 1;
+    if start > crate::sources::ytdlp::SEARCH_HARD_CAP {
+        pager.exhausted = true;
+        return;
+    }
+    let end = (start + YOUTUBE_PAGE_SIZE - 1).min(crate::sources::ytdlp::SEARCH_HARD_CAP);
+    pager.loading = true;
+    state.status_line = format!("loading more… ({n} so far)");
+    spawn_search(
+        tx.clone(),
+        generation,
+        cancel.clone(),
+        pager.query.clone(),
+        start,
+        end,
+        true,
+    );
+}
+
+fn apply_search_page(state: &mut AppState, pager: &mut SearchPager, res: SearchResult) {
+    pager.loading = false;
+    let n = state.library.len();
+    if res.failed {
+        pager.failures = pager.failures.saturating_add(1);
+        if pager.failures >= 3 {
+            pager.exhausted = true;
+            state.status_line = format!("youtube: {n} result(s)");
+        } else {
+            pager.retry_at = Instant::now() + Duration::from_secs(3);
+            state.status_line = format!("youtube: {n} result(s) — retrying…");
+        }
+        return;
+    }
+    let got = res.tracks.len();
+    append_tracks(state, res.tracks);
+    pager.failures = 0;
+    pager.loaded += got;
+    pager.exhausted =
+        got < YOUTUBE_PAGE_SIZE || pager.loaded >= crate::sources::ytdlp::SEARCH_HARD_CAP;
+    let total = state.library.len();
+    state.status_line = if pager.exhausted {
+        format!("youtube: {total} result(s) for '{}'", res.query)
+    } else {
+        format!(
+            "youtube: {total} result(s) for '{}' — scroll for more",
+            res.query
+        )
+    };
+}
+
+/// Add hits under the current list. The highlight and the playing row stay.
+fn append_tracks(state: &mut AppState, tracks: Vec<crate::core::model::Track>) {
+    use std::collections::HashSet;
+    let mut seen: HashSet<String> = state.library.iter().map(|t| t.id.0.clone()).collect();
+    for track in tracks {
+        if !seen.insert(track.id.0.clone()) {
+            continue;
+        }
+        let i = state.library.len();
+        state.queue.entries.push(crate::core::model::QueueEntry {
+            id: crate::core::model::QueueEntryId(format!("search-q{i}")),
+            track: track.clone(),
+        });
+        state.library.push(track);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -627,6 +867,8 @@ mod tests {
             target: "https://www.youtube.com/watch?v=abc".into(),
             duration: None,
             temporary: true,
+            show_video: false,
+            audio_track: None,
         };
         assert!(!super::is_playable_audio(&page));
     }
@@ -638,6 +880,24 @@ mod tests {
         let (second, _) = gate.bump();
         assert_ne!(first, gate.generation);
         assert_eq!(second, gate.generation);
+    }
+
+    #[test]
+    fn append_keeps_the_cursor_and_skips_duplicates() {
+        use crate::core::model::TrackId;
+        use crate::core::state::AppState;
+        let mut state = AppState::new_mock();
+        state.queue.selected = 3;
+        let before = state.library.len();
+        let mut extra = state.library[0].clone();
+        extra.id = TrackId("page-2".into());
+        extra.title = "Second page".into();
+        let dup = state.library[1].clone();
+        super::append_tracks(&mut state, vec![dup, extra]);
+        assert_eq!(state.queue.selected, 3);
+        assert_eq!(state.library.len(), before + 1);
+        assert_eq!(state.queue.len(), before + 1);
+        assert_eq!(state.library.last().unwrap().title, "Second page");
     }
 
     #[test]

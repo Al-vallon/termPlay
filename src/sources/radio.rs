@@ -77,6 +77,8 @@ impl Source for RadioSource {
             target: url,
             duration: None,
             temporary: true,
+            show_video: false,
+            audio_track: None,
         })
     }
 }

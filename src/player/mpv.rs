@@ -51,7 +51,10 @@ const OBSERVED: &[&str] = &[
 pub fn mpv_args(socket: &Path) -> Vec<String> {
     vec![
         "--idle".into(),
-        "--vid=no".into(),      // no window until a load asks for vid=auto
+        "--vid=no".into(), // no window until a load asks for vid=auto
+        // At most half the screen in each direction: a quarter of the area,
+        // aspect ratio kept. Wayland ignores the position part of --geometry.
+        "--autofit=50%x50%".into(),
         "--ao=pipewire".into(), // M7.2: per-app PipeWire node
         "--audio-display=no".into(),
         "--no-terminal".into(),
@@ -633,6 +636,7 @@ mod tests {
     fn mpv_args_are_safe_and_audio_only() {
         let a = mpv_args(Path::new("/tmp/x.sock"));
         assert!(a.iter().any(|s| s == "--vid=no"));
+        assert!(a.iter().any(|s| s == "--autofit=50%x50%"));
         assert!(!a.iter().any(|s| s == "--no-video"));
         assert!(a.iter().any(|s| s == "--audio-display=no"));
         assert!(a.iter().any(|s| s == "--idle"));

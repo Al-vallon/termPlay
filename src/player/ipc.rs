@@ -1,11 +1,20 @@
-//! mpv JSON IPC transport (mpv `--input-ipc-server`, Unix socket).
+//! mpv JSON IPC transport (`--input-ipc-server`).
+//! Unix: socket. Windows: named pipe opened as a file, with a reader thread
+//! because `File` has no `set_read_timeout`.
 //! No mpv types escape; maps to [`PlayerEvent`]. **No shell.** Timeouts on
 //! read/write; `request_id` correlation; async events buffered. Pure helpers
 //! (`command_json`, `parse_event`, `parse_response`) are unit-tested.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+
+#[cfg(windows)]
+use std::fs::File;
+#[cfg(windows)]
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::Value;
 
@@ -164,10 +173,133 @@ fn is_retryable(kind: std::io::ErrorKind) -> bool {
     )
 }
 
-/// IPC with a non-blocking socket. Deadlines live in this type, not in a
-/// blocking `read`/`write` that can ignore `SO_RCVTIMEO` on some paths.
+/// Duplex IPC. Unix is non-blocking. Windows reads arrive from a thread so
+/// the player thread never blocks in `Read` on a named pipe.
+enum IpcStream {
+    #[cfg(unix)]
+    Unix(UnixStream),
+    #[cfg(windows)]
+    Win {
+        write: File,
+        incoming: Receiver<std::io::Result<Vec<u8>>>,
+        buffered: Vec<u8>,
+        eof: bool,
+    },
+}
+
+#[cfg(unix)]
+fn connect_stream(path: &str) -> std::io::Result<IpcStream> {
+    let stream = UnixStream::connect(path)?;
+    // Non-blocking so every read/write returns instead of stalling the
+    // player thread. Timeouts below are the fallback if the flag fails.
+    if stream.set_nonblocking(true).is_err() {
+        stream.set_read_timeout(Some(Duration::from_millis(50)))?;
+        stream.set_write_timeout(Some(Duration::from_millis(50)))?;
+    }
+    Ok(IpcStream::Unix(stream))
+}
+
+#[cfg(windows)]
+fn connect_stream(path: &str) -> std::io::Result<IpcStream> {
+    let write = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let read = write.try_clone()?;
+    let (tx, incoming) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("termplay-mpv-ipc".into())
+        .spawn(move || win_read_loop(read, tx))
+        .map_err(|e| std::io::Error::other(e))?;
+    Ok(IpcStream::Win {
+        write,
+        incoming,
+        buffered: Vec::new(),
+        eof: false,
+    })
+}
+
+#[cfg(windows)]
+fn win_read_loop(mut read: File, tx: Sender<std::io::Result<Vec<u8>>>) {
+    let mut tmp = [0u8; 4096];
+    loop {
+        match read.read(&mut tmp) {
+            Ok(0) => {
+                let _ = tx.send(Ok(Vec::new()));
+                break;
+            }
+            Ok(n) => {
+                if tx.send(Ok(tmp[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                break;
+            }
+        }
+    }
+}
+
+impl IpcStream {
+    fn write_some(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self {
+            #[cfg(unix)]
+            IpcStream::Unix(stream) => stream.write(bytes),
+            #[cfg(windows)]
+            IpcStream::Win { write, .. } => write.write(bytes),
+        }
+    }
+
+    fn flush_some(&mut self) -> std::io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            IpcStream::Unix(stream) => stream.flush(),
+            #[cfg(windows)]
+            IpcStream::Win { write, .. } => write.flush(),
+        }
+    }
+
+    /// `Ok(None)` means no bytes are ready yet (not EOF).
+    fn read_some(&mut self, tmp: &mut [u8]) -> std::io::Result<Option<usize>> {
+        match self {
+            #[cfg(unix)]
+            IpcStream::Unix(stream) => match stream.read(tmp) {
+                Ok(0) => Ok(Some(0)),
+                Ok(n) => Ok(Some(n)),
+                Err(e) if is_retryable(e.kind()) => Ok(None),
+                Err(e) => Err(e),
+            },
+            #[cfg(windows)]
+            IpcStream::Win {
+                incoming,
+                buffered,
+                eof,
+                ..
+            } => {
+                while let Ok(chunk) = incoming.try_recv() {
+                    let chunk = chunk?;
+                    if chunk.is_empty() {
+                        *eof = true;
+                        break;
+                    }
+                    buffered.extend_from_slice(&chunk);
+                }
+                if !buffered.is_empty() {
+                    let n = tmp.len().min(buffered.len());
+                    tmp[..n].copy_from_slice(&buffered[..n]);
+                    buffered.drain(..n);
+                    return Ok(Some(n));
+                }
+                if *eof {
+                    return Ok(Some(0));
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// IPC client. Deadlines live in this type, not in a blocking `read`/`write`.
 pub struct MpvIpc {
-    stream: UnixStream,
+    stream: IpcStream,
     read_buf: Vec<u8>,
     pending_events: Vec<PlayerEvent>,
     next_request_id: u64,
@@ -175,18 +307,8 @@ pub struct MpvIpc {
 }
 
 impl MpvIpc {
-    pub fn connect(path: &std::path::Path, timeout: Duration) -> Result<Self, PlayerError> {
-        let stream = UnixStream::connect(path).map_err(|e| PlayerError::Ipc(e.to_string()))?;
-        // Non-blocking so every read/write returns instead of stalling the
-        // player thread. Timeouts below are the fallback if the flag fails.
-        if stream.set_nonblocking(true).is_err() {
-            stream
-                .set_read_timeout(Some(Duration::from_millis(50)))
-                .map_err(|e| PlayerError::Ipc(e.to_string()))?;
-            stream
-                .set_write_timeout(Some(timeout))
-                .map_err(|e| PlayerError::Ipc(e.to_string()))?;
-        }
+    pub fn connect(path: &str, timeout: Duration) -> Result<Self, PlayerError> {
+        let stream = connect_stream(path).map_err(|e| PlayerError::Ipc(e.to_string()))?;
         Ok(Self {
             stream,
             read_buf: Vec::with_capacity(4096),
@@ -257,7 +379,7 @@ impl MpvIpc {
         let deadline = Instant::now() + self.timeout;
         let mut off = 0;
         while off < bytes.len() {
-            match self.stream.write(&bytes[off..]) {
+            match self.stream.write_some(&bytes[off..]) {
                 Ok(0) => return Err(PlayerError::Ipc("mpv socket closed".into())),
                 Ok(n) => off += n,
                 Err(e) if is_retryable(e.kind()) => {
@@ -270,7 +392,7 @@ impl MpvIpc {
             }
         }
         loop {
-            match self.stream.flush() {
+            match self.stream.flush_some() {
                 Ok(()) => return Ok(()),
                 Err(e) if is_retryable(e.kind()) => {
                     if Instant::now() >= deadline {
@@ -286,10 +408,10 @@ impl MpvIpc {
     fn read_available(&mut self) -> SocketRead {
         let mut tmp = [0u8; 4096];
         loop {
-            match self.stream.read(&mut tmp) {
-                Ok(0) => return SocketRead::Eof,
-                Ok(n) => self.read_buf.extend_from_slice(&tmp[..n]),
-                Err(e) if is_retryable(e.kind()) => return SocketRead::Idle,
+            match self.stream.read_some(&mut tmp) {
+                Ok(None) => return SocketRead::Idle,
+                Ok(Some(0)) => return SocketRead::Eof,
+                Ok(Some(n)) => self.read_buf.extend_from_slice(&tmp[..n]),
                 Err(e) => return SocketRead::Failed(PlayerError::Ipc(e.to_string())),
             }
         }
@@ -415,6 +537,7 @@ mod tests {
         assert!(parse_response(line, 0).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn send_command_buffers_event_ahead_of_matching_reply() {
         use std::io::{Read, Write};
@@ -434,7 +557,7 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let path_client = path.clone();
         let client = std::thread::spawn(move || {
-            MpvIpc::connect(&path_client, Duration::from_secs(2)).unwrap()
+            MpvIpc::connect(&path_client.to_string_lossy(), Duration::from_secs(2)).unwrap()
         });
         let (mut server, _) = listener.accept().unwrap();
         server

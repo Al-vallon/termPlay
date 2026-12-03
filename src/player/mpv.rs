@@ -48,13 +48,14 @@ const OBSERVED: &[&str] = &[
 /// mpv args. **No shell.** `--vid=no` keeps the window closed until a load
 /// sets `vid=auto`. `--audio-display=no` (no cover art); `--idle`; `--no-config`;
 /// private `--input-ipc-server`.
-pub fn mpv_args(socket: &Path) -> Vec<String> {
+pub fn mpv_args(socket: &str) -> Vec<String> {
     vec![
         "--idle".into(),
         "--vid=no".into(), // no window until a load asks for vid=auto
         // At most half the screen in each direction: a quarter of the area,
         // aspect ratio kept. Wayland ignores the position part of --geometry.
         "--autofit=50%x50%".into(),
+        #[cfg(unix)]
         "--ao=pipewire".into(), // M7.2: per-app PipeWire node
         "--audio-display=no".into(),
         "--no-terminal".into(),
@@ -62,7 +63,7 @@ pub fn mpv_args(socket: &Path) -> Vec<String> {
         "--no-config".into(),
         "--no-osd-bar".into(),
         "--ytdl=no".into(), // yt-dlp isolated in `sources::ytdlp`, not mpv hook
-        format!("--input-ipc-server={}", socket.to_string_lossy()),
+        format!("--input-ipc-server={socket}"),
     ]
 }
 
@@ -74,7 +75,8 @@ pub struct MpvPlayer {
     duration: Option<Duration>,
     volume: Volume,
     handle: Option<JoinHandle<()>>,
-    sock_dir: PathBuf,
+    /// Unix socket directory. Absent on Windows (named pipe, no temp dir).
+    sock_dir: Option<PathBuf>,
     /// PID of the mpv child (for per-app PipeWire capture).
     pid: Option<u32>,
     pid_rx: Receiver<u32>,
@@ -95,8 +97,7 @@ impl MpvPlayer {
             )));
         }
 
-        let sock_dir = make_socket_dir()?;
-        let sock_path = sock_dir.join("mpv.sock");
+        let (sock_dir, sock_path) = ipc_endpoint()?;
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<PlayerCommand>();
         let (event_tx, event_rx) = mpsc::channel::<PlayerEvent>();
@@ -169,7 +170,9 @@ impl Drop for MpvPlayer {
                 let _ = h.join();
             }
         }
-        let _ = std::fs::remove_dir_all(&self.sock_dir);
+        if let Some(dir) = &self.sock_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
@@ -251,7 +254,9 @@ impl Player for MpvPlayer {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
-        let _ = std::fs::remove_dir_all(&self.sock_dir);
+        if let Some(dir) = &self.sock_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         Ok(())
     }
 }
@@ -285,14 +290,14 @@ fn apply_cache(
 
 fn mpv_loop(
     mpv_path: String,
-    sock_dir: PathBuf,
-    sock_path: PathBuf,
+    sock_dir: Option<PathBuf>,
+    sock_path: String,
     cmd_rx: Receiver<PlayerCommand>,
     event_tx: Sender<PlayerEvent>,
     pid_tx: Sender<u32>,
 ) {
     // initial spawn
-    let spawned = match spawn_child(&mpv_path, &sock_dir, &sock_path, &pid_tx) {
+    let spawned = match spawn_child(&mpv_path, sock_dir.as_deref(), &sock_path, &pid_tx) {
         Ok(s) => s,
         Err(e) => {
             let _ = event_tx.send(PlayerEvent::Error(e));
@@ -302,7 +307,7 @@ fn mpv_loop(
                     break;
                 }
             }
-            cleanup_dir(&sock_dir);
+            cleanup_dir(sock_dir.as_deref());
             return;
         }
     };
@@ -379,7 +384,7 @@ fn mpv_loop(
         if spawned.is_none() && !gave_up && next_restart.is_some_and(|when| Instant::now() >= when)
         {
             restarts += 1;
-            match spawn_child(&mpv_path, &sock_dir, &sock_path, &pid_tx) {
+            match spawn_child(&mpv_path, sock_dir.as_deref(), &sock_path, &pid_tx) {
                 Ok(mut new) => {
                     restore_playback(&mut new.ipc, current_target.as_deref(), paused, volume);
                     spawned = Some(new);
@@ -405,9 +410,10 @@ fn mpv_loop(
     if let Some(mut live) = spawned.take() {
         let _ = live.ipc.send_command_no_wait(&[str_arg("quit")]);
         kill_child(&mut live.child);
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&sock_path);
     }
-    cleanup_dir(&sock_dir);
+    cleanup_dir(sock_dir.as_deref());
 }
 
 fn restore_playback(ipc: &mut MpvIpc, target: Option<&str>, paused: bool, volume: u8) {
@@ -450,10 +456,11 @@ struct Spawned {
 
 fn spawn_child(
     mpv_path: &str,
-    sock_dir: &Path,
-    sock_path: &Path,
+    sock_dir: Option<&Path>,
+    sock_path: &str,
     pid_tx: &Sender<u32>,
 ) -> Result<Spawned, PlayerError> {
+    #[cfg(unix)]
     let _ = std::fs::remove_file(sock_path);
     let mut child = Command::new(mpv_path) // no shell
         .args(mpv_args(sock_path))
@@ -488,10 +495,25 @@ fn spawn_child(
     Ok(Spawned { child, ipc })
 }
 
-fn wait_for_socket(path: &Path, timeout: Duration) -> Result<(), PlayerError> {
+#[cfg(unix)]
+fn socket_ready(path: &str) -> bool {
+    std::path::Path::new(path).exists() && std::os::unix::net::UnixStream::connect(path).is_ok()
+}
+
+#[cfg(windows)]
+fn socket_ready(path: &str) -> bool {
+    // A named pipe is not a temp file. `Path::exists` is the wrong probe.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .is_ok()
+}
+
+fn wait_for_socket(path: &str, timeout: Duration) -> Result<(), PlayerError> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if path.exists() && std::os::unix::net::UnixStream::connect(path).is_ok() {
+        if socket_ready(path) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(15));
@@ -504,10 +526,31 @@ fn kill_child(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn cleanup_dir(dir: &Path) {
-    let _ = std::fs::remove_dir_all(dir);
+fn cleanup_dir(dir: Option<&Path>) {
+    if let Some(dir) = dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
+/// Unix: unique socket under the temp dir. Windows: `\\.\pipe\...` with the
+/// process id, passed unchanged to `--input-ipc-server`.
+fn ipc_endpoint() -> Result<(Option<PathBuf>, String), PlayerError> {
+    #[cfg(unix)]
+    {
+        let dir = make_socket_dir()?;
+        let server = dir.join("mpv.sock").to_string_lossy().into_owned();
+        Ok((Some(dir), server))
+    }
+    #[cfg(windows)]
+    {
+        Ok((
+            None,
+            format!(r"\\.\pipe\termplay-mpv-{}", std::process::id()),
+        ))
+    }
+}
+
+#[cfg(unix)]
 fn make_socket_dir() -> Result<PathBuf, PlayerError> {
     let base = std::env::temp_dir();
     let unique = format!("termplay-mpv-{}-{}", std::process::id(), now_nanos());
@@ -516,6 +559,7 @@ fn make_socket_dir() -> Result<PathBuf, PlayerError> {
     Ok(dir)
 }
 
+#[cfg(unix)]
 fn now_nanos() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -634,7 +678,7 @@ mod tests {
 
     #[test]
     fn mpv_args_are_safe_and_audio_only() {
-        let a = mpv_args(Path::new("/tmp/x.sock"));
+        let a = mpv_args("/tmp/x.sock");
         assert!(a.iter().any(|s| s == "--vid=no"));
         assert!(a.iter().any(|s| s == "--autofit=50%x50%"));
         assert!(!a.iter().any(|s| s == "--no-video"));

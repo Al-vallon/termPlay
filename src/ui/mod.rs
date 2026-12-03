@@ -22,7 +22,9 @@ use crate::ui::widgets::{
 
 pub fn render(frame: &mut Frame, state: &AppState) {
     let area = frame.area();
-    let env = ThemeEnv::from_env();
+    let mut env = ThemeEnv::from_env();
+    env.no_color = env.no_color || state.no_color; // NO_COLOR + config
+    env.unicode = env.unicode && state.unicode;
     let theme = Theme::resolve(state.theme_kind, &env);
 
     // clear background style
@@ -53,21 +55,66 @@ pub fn render(frame: &mut Frame, state: &AppState) {
 
 fn render_left(frame: &mut Frame, area: Option<Rect>, state: &AppState, theme: &Theme) {
     let Some(area) = area else { return };
-    let items = vec![
-        ListItem::new("• mock"),
-        ListItem::new("• (local later)"),
-        ListItem::new("• (youtube later)"),
-        ListItem::new("• (radio later)"),
+    use crate::core::state::LibraryOrigin;
+
+    let youtube = if state.youtube_ready {
+        "scroll for more"
+    } else {
+        "yt-dlp missing"
+    };
+    let local = if state.local_count > 0 {
+        format!("{} files", state.local_count)
+    } else {
+        "no folder".into()
+    };
+    let rows = [
+        ("YouTube", youtube.to_string(), Some(LibraryOrigin::YouTube)),
+        (
+            "Playlist",
+            "paste URL".into(),
+            Some(LibraryOrigin::Playlist),
+        ),
+        ("Local", local, Some(LibraryOrigin::Local)),
+        ("Radio", "not connected".into(), None),
     ];
+    let selected = rows
+        .iter()
+        .position(|(_, _, origin)| *origin == Some(state.origin));
+    let items: Vec<ListItem> = rows
+        .into_iter()
+        .map(|(name, detail, origin)| {
+            let on = origin == Some(state.origin);
+            let name_color = if on { theme.accent } else { theme.fg };
+            let detail_color = if on { theme.cyan } else { theme.dim };
+            ListItem::new(vec![
+                Line::from(Span::styled(
+                    name.to_string(),
+                    Style::default().fg(name_color),
+                )),
+                Line::from(Span::styled(
+                    format!("  {detail}"),
+                    Style::default().fg(detail_color),
+                )),
+            ])
+        })
+        .collect();
     let list = list_widget("sources", items, focused(state.focus, Focus::Left), theme);
-    let mut st = ListState::default().with_selected(Some(0));
+    let mut st = ListState::default().with_selected(selected);
     render_list(frame, area, list, &mut st);
 }
 
-fn render_center(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme, kind: LayoutKind) {
-    let title = match kind {
-        LayoutKind::Single => "library",
-        _ => "search / results / library",
+fn render_center(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    theme: &Theme,
+    _kind: LayoutKind,
+) {
+    let title = match state.origin {
+        crate::core::state::LibraryOrigin::YouTube => "youtube",
+        crate::core::state::LibraryOrigin::Playlist => "playlist",
+        crate::core::state::LibraryOrigin::Local => "local",
+        crate::core::state::LibraryOrigin::Samples => "samples",
     };
 
     // inner split: search bar + list
@@ -88,13 +135,15 @@ fn render_center(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
     // search line
     let search = if state.mode == UiMode::Search {
         format!("/{}", state.search_query)
+    } else if state.mode == UiMode::Normal && !state.results_query.is_empty() {
+        format!("results for '{}'", state.results_query)
     } else if state.mode == UiMode::Normal {
-        "press / to search (milestone-1 hook)".to_string()
+        "press / to search, scroll for more, or paste a playlist URL".to_string()
     } else {
         String::new()
     };
     frame.render_widget(
-        Paragraph::new(Span::styled(search, Style::default().fg(theme.dim))),
+        Paragraph::new(Span::styled(search, Style::default().fg(theme.violet))),
         chunks[0],
     );
 
@@ -104,9 +153,9 @@ fn render_center(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
         .iter()
         .map(|t| {
             ListItem::new(Line::from(vec![
-                Span::styled(t.title.clone(), Style::default().fg(theme.fg)),
+                Span::styled(t.title.clone(), Style::default().fg(theme.accent)),
                 Span::raw("  "),
-                Span::styled(t.artist_line(), Style::default().fg(theme.dim)),
+                Span::styled(t.artist_line(), Style::default().fg(theme.cyan)),
             ]))
         })
         .collect();
@@ -143,11 +192,11 @@ fn render_right(frame: &mut Frame, area: Option<Rect>, state: &AppState, theme: 
             };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{marker} "), Style::default().fg(theme.ok)),
-                Span::styled(e.track.title.clone(), Style::default().fg(theme.fg)),
+                Span::styled(e.track.title.clone(), Style::default().fg(theme.accent)),
                 Span::raw("  "),
                 Span::styled(
                     widgets::fmt_dur_opt(e.track.duration),
-                    Style::default().fg(theme.dim),
+                    Style::default().fg(theme.cyan),
                 ),
             ]))
         })
@@ -198,8 +247,12 @@ fn render_bottom(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
             position: state.playback.position,
             duration: state.playback.duration,
             volume: state.volume.percent(),
+            show_video: state.display_video,
             spectrum_bands: &state.spectrum.bands,
-            simulated: state.simulated || state.spectrum.simulated,
+            simulated: state.simulated,
+            spectrum_simulated: state.spectrum.simulated,
+            spectrum_enabled: state.visualizer_enabled,
+            capture_note: &state.capture_note,
         },
     );
 }

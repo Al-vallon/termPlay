@@ -13,8 +13,15 @@ use crossterm::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 
 use termplay::app::{self, AppError};
+use termplay::install;
 
 fn main() -> Result<(), AppError> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("install") {
+        return install::run(&args[2..]).map_err(|e| {
+            AppError::Player(termplay::core::player::PlayerError::Other(e.to_string()))
+        });
+    }
     install_panic_hook();
 
     let mut guard = TerminalGuard::new()?;
@@ -36,10 +43,25 @@ impl TerminalGuard {
     fn new() -> Result<Self, AppError> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen, Hide)?;
+        if let Err(e) = execute!(stdout, EnterAlternateScreen, Hide) {
+            // Raw mode is already on; do not leave the terminal there.
+            let _ = disable_raw_mode();
+            return Err(e.into());
+        }
         let backend = CrosstermBackend::new(stdout);
-        let mut terminal = Terminal::new(backend)?;
-        terminal.clear()?;
+        let mut terminal = match Terminal::new(backend) {
+            Ok(terminal) => terminal,
+            Err(e) => {
+                rollback_terminal();
+                return Err(e.into());
+            }
+        };
+        if let Err(e) = terminal.clear() {
+            let _ = disable_raw_mode();
+            let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen, Show);
+            let _ = terminal.show_cursor();
+            return Err(e.into());
+        }
         Ok(Self {
             terminal,
             restored: false,
@@ -65,6 +87,12 @@ impl Drop for TerminalGuard {
     fn drop(&mut self) {
         self.restore();
     }
+}
+
+/// Best-effort restore when setup fails before the guard exists.
+fn rollback_terminal() {
+    let _ = disable_raw_mode();
+    let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
 }
 
 /// Restore terminal on panic, then chain to previous hook.

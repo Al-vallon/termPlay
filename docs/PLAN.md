@@ -451,26 +451,69 @@ push.
 `MpvPlayer:Player` ; spawn argv ; socket ; `request_id` ; `observe_property` ;
 **timeouts** ; **reconnection** ; **unexpected termination** ; **cleanup** ;
 **recovery** ; **no crash** ; local files ; **même trait, pas de réécriture**. 
-`#[ignore]` integration mpv. `dnf install mpv`. **Non démarré.** 
+`#[ignore]` integration mpv. `dnf install mpv`. 
+
+**Statut M2 : implémenté + vérifié.** `src/player/{mpv,ipc}.rs`, `src/sources/local.rs`,
+`src/player/mod.rs`, `src/sources/*`, `src/lib.rs`, `tests/mpv_real.rs`, `Cargo.toml` (+`serde_json`).
+**mpv v0.41.0 vérifié.** `MpvPlayer` **thread player + `mpsc`, pas d'`Arc<Mutex>`, pas d'async**,
+méthodes sync non bloquantes, `drain_events`, cache local, **no shell**, `--no-video --audio-display=no`,
+socket privé, timeouts, `request_id`, `observe_property` (id **entier**), `loadfile` `File`,
+`Mock` rejeté, `PlayerEvent::{Started,DurationKnown,PositionChanged,Buffering,Paused,Resumed,VolumeChanged,TrackEnded,Error,ProcessTerminated,Reconnected}`,
+`end-file`, `try_wait`, respawn borné + restauration, `quit`+kill+reap+unlink+join+`Drop`, **no-crash**.
+**`SimulatedPlayer` reste ; app par défaut inchangée (M1) ; `MpvPlayer` remplaçable sans réécriture UI/état.**
+**Pas M3.** 
+
+**Résultats réels :** `cargo fmt --check`✓ · `cargo check` 0 warn✓ · `cargo clippy --all-targets` 0 warn✓ ·
+`cargo test` **47/0 (+1 ignored)**✓ · `cargo test --test mpv_real -- --ignored` **1/1 VERT contre mpv 0.41.0**
+(IPC + `Started` + `DurationKnown(1s)` + `PositionChanged`, `got_error=false`, cleanup). 
+**Bugs trouvés+corrigés :** `return resp` jetait lignes IPC ; `observe_property` id `1.0`→`u64`. 
+**Sortie audio audible non revendiquée** (pas de périphérique son garanti ; brut mpv séparé OK). 
+**Non vérifié :** reprise respawn réelle, `ProcessTerminated` réel. **App pas câblée mpv.** 
+
 
 ### M3 — TOML + thèmes + keymap structure
 
 `[theme]`,`[keys]`,`[audio]`,`[visualizer]`,`volume` ; XDG ; serde ; adaptive +
-custom later. **Non démarré.** 
+custom later. 
+
+**Statut M3 : implémenté + vérifié.** `src/config/*`, `src/input/keymap.rs` (+`Keymap`), `src/core/state.rs`, `src/ui/*`, `src/app.rs`, `src/lib.rs`, `Cargo.toml` (+`serde`,`toml`).
+**TOML** `$XDG_CONFIG_HOME/termplay/config.toml` ou `~/.config/termplay/config.toml` ; `serde` ; `toml` ; `deny_unknown_fields` ; défauts ; **rien écrit auto** ; `volume` clamp ; `[theme] name=dark|light|adaptive` + `no_color` + `unicode` + `NO_COLOR`/`TERM=dumb`/`COLORFGBG`/truecolor ; `[keys]` `Keymap` Vim+flèches défauts + remap subset ; `[audio].device` **scaffold pas forcé mpv** ; `[visualizer] enabled/bars` appliqués, `fps_cap` scaffold, `simulated` **forcé vrai + label**. 
+**Custom themes later. `Source` M4. Pas persistence M8. Pas M4.** 
+
+**Résultats réels :** `cargo fmt --check`✓ · `cargo check`✓ · `cargo clippy --all-targets`✓ · `cargo test` **55/0 (+1 ignored)**✓ · `cargo test --test mpv_real -- --ignored`✓ · **pty + `XDG_CONFIG_HOME` TOML réel : `volume=33` rendu, `[keys] quit="x"`, `[theme]`, restauration, no-panic**✓. Unit config/keymap. **Pas `[audio].device` mpv, pas `fps_cap`, pas custom, pas persistence.** 
 
 ### M4 — `Source` trait + local library
 
-2e impl → **`trait Source`.** `PlaybackResource`. **Non démarré.** 
+2e impl → **`trait Source`.** `PlaybackResource`. 
+
+**Statut M4 : implémenté + vérifié.** `src/sources/{source,local}.rs`, `src/sources/mod.rs`, `src/app.rs`.
+**`sources::Source`** objet-safe : `id`, `origin`, `tracks`, `resolve` ; `SourceError`. **`MockSource` + `LocalSource`.** `core::model::Source` enum d'origine **gardé**. 
+`LocalSource::new(dir)`, scan non récursif trié canonicalisé no shell ; app **`Source::tracks`** (`TERMPLAY_MUSIC_DIR`, `unwrap_or_default`, no-crash) ; `Source::resolve`. **Track≠QueueEntry≠Playlist≠Source≠PlaybackResource** ; commun ≠ `ProviderData`. 
+**Cancellation :** `resolve` sync local ; playback `Stop/Shutdown` ; async source cancel M5. **Pas M5.** 
+
+**Résultats réels :** `cargo fmt --check`✓ · `cargo check`✓ · `clippy`✓ · `cargo test` **57/0 (+1 ignored)**✓ · `cargo test --test mpv_real -- --ignored`✓. Unit source. 
 
 ### M5 — YouTube via yt-dlp (audio-only ; anonymous where supported)
 
 yt-dlp isolé ; argv ; `--` ; **`bestaudio`** ; pas vidéo/images ; URLs
 temporaires ; indisponible ; cancellation ; rate-limit ; bandwidth ; **pas DRM
-bypass** ; **pas abonnement payant** ; ToS. **Non démarré.** 
+bypass** ; **pas abonnement payant** ; ToS. 
+
+**Statut M5 : implémenté + vérifié (sauf YouTube live).** `src/sources/{youtube,ytdlp}.rs`, `src/sources/mod.rs`, `src/core/model.rs`, `src/player/mpv.rs`, `tests/ytdlp_real.rs`.
+**`Source::YouTube`. `ProviderData::YouTube`. `sources::ytdlp::YtDlp`.** `YT_DLP_PATH`. **no shell, `--no-config --no-cache-dir --no-cookies --no-warnings --no-playlist --no-video --skip-download --dump-single-json -f bestaudio --`, `--`, timeout+kill+reap, cancellation `Cancellation`, `Unavailable`, `temporary`, no infinite retry. `parse_audio_resource`. no DRM (`has_drm`/`is_private`/`availability`). no paid. mpv `--ytdl=no`.** app M1-M4 inchangé. `yt-dlp` **vérifié 2026.10.21**. 
+**Résultats :** `cargo fmt/check/clippy`✓ · `cargo test` **64/0**✓ · `ytdlp_real --ignored` **3/3**✓ (available, argv, cancellation, optional web url skip). **NOT verified : DRM/paid, rate-limit réel, `termplay install`, vendoring.** 
+
+**M5.1 YouTube search + playlist + app `/` : implémenté + vérifié.** `YtDlp::search` `ytsearchN`, `--flat-playlist`, `parse_tracks`, `resolve_playlist` `Playlist`, `Source::search`, `YouTubeSource::search_limit/resolve_playlist`, `ProviderData::YouTube`, `update` no "not implemented", `app::on_search`. **Chanson LIVE vérifié `yt-dlp ytsearch1/rust` + `YtDlp::search` + pty TUI `/rust`.** **Playlist parsing ; live playlist URL non testé.** `/` `list=`. `no shell`, no DRM/paid. `yt-dlp` synchrone app. 
+**`termplay install` + full self-contained mpv+yt-dlp : PAS implémenté.** `yt-dlp` local nu no + `file://` no (sécurité). 
 
 ### M6 — Internet radio
 
-streams ; ICY. **Non démarré.** 
+streams ; ICY. 
+
+**Statut M6 : implémenté + vérifié (pas stream live).** `src/sources/radio.rs`, `src/sources/mod.rs`, `src/core/model.rs`, `src/core/player.rs`, `src/player/{mpv,ipc}.rs`, `src/core/update.rs`.
+**`RadioSource`. `Source::Radio`. `ProviderData::Radio`. `PlaybackResourceKind::Stream`.** `PlaybackResource temporary`, no duration. `no shell`. unsupported scheme rejected. `Unavailable`. no scraping/directory. no paid/DRM. cancellation `Stop/Shutdown`. 
+**`mpv --no-video --audio-display=no --icy-metadata`.** `observe metadata`. **`PlayerEvent::StreamTitle`.** 
+**Résultats :** `fmt/check/clippy`✓ · `cargo test` **67/0**✓. Unit. **NOT verified live radio stream. app not wired.** **Pas M7.** 
 
 ### M7 — Visualizer réel
 

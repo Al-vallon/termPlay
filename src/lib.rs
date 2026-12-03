@@ -5,8 +5,12 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod config;
 pub mod core;
 pub mod input;
+pub mod install;
 pub mod player;
+pub mod sources;
 pub mod ui;
+pub mod vendor;
 pub mod visualization;

@@ -33,6 +33,16 @@ impl ThemeKind {
             ThemeKind::Adaptive => "adaptive",
         }
     }
+
+    /// Parse `dark|light|adaptive`. Custom themes are future work.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "dark" => Some(ThemeKind::Dark),
+            "light" => Some(ThemeKind::Light),
+            "adaptive" => Some(ThemeKind::Adaptive),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,10 +125,38 @@ pub struct AppState {
     pub size: (u16, u16),
     pub spectrum: SpectrumFrame,
     pub status_line: String,
+    /// Query that produced the current library, kept after the search box is cleared.
+    pub results_query: String,
+    /// Visible PipeWire capture problem. Empty when capture is healthy or unused.
+    pub capture_note: String,
     pub should_quit: bool,
     /// Honest flag surfaced in UI. Milestone 1 is always `true`.
     pub simulated: bool,
     pub tick: u64,
+    // M3 configuration (from TOML; defaults)
+    /// honor NO_COLOR + config `[theme].no_color`
+    pub no_color: bool,
+    /// Unicode bars/borders; fallback ASCII
+    pub unicode: bool,
+    /// `[visualizer].enabled`
+    pub visualizer_enabled: bool,
+    /// What the center list is showing.
+    pub origin: LibraryOrigin,
+    /// `yt-dlp` is on PATH, so YouTube search and playlists can run.
+    pub youtube_ready: bool,
+    /// Audio files found in `TERMPLAY_MUSIC_DIR`, even after a search replaces the list.
+    pub local_count: usize,
+    /// User asked for a video window. Off until `x` then Enter.
+    pub display_video: bool,
+}
+
+/// What filled [`AppState::library`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryOrigin {
+    YouTube,
+    Playlist,
+    Local,
+    Samples,
 }
 
 impl AppState {
@@ -145,10 +183,41 @@ impl AppState {
             size: (80, 24),
             spectrum: SpectrumFrame::default(),
             status_line: "Milestone 1 — SIMULATED playback; no real audio. ? for help.".into(),
+            results_query: String::new(),
+            capture_note: String::new(),
             should_quit: false,
             simulated: true,
             tick: 0,
+            no_color: false,
+            unicode: true,
+            visualizer_enabled: true,
+            origin: LibraryOrigin::Samples,
+            youtube_ready: false,
+            local_count: 0,
+            display_video: false,
         }
+    }
+}
+
+impl AppState {
+    /// Real local tracks (M2.1). `simulated=false`. Queue from local files.
+    pub fn new_local(tracks: Vec<Track>) -> Self {
+        let mut s = Self::new_mock();
+        let entries: Vec<QueueEntry> = tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| QueueEntry {
+                id: QueueEntryId(format!("local-q{i}")),
+                track: t.clone(),
+            })
+            .collect();
+        s.library = tracks;
+        s.queue = Queue::new(entries);
+        s.simulated = false;
+        s.origin = LibraryOrigin::Local;
+        s.local_count = s.library.len();
+        s.status_line = "local files — / to search YouTube, or paste a playlist URL".into();
+        s
     }
 }
 

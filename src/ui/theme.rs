@@ -76,6 +76,8 @@ pub struct Theme {
     pub selected_fg: Color,
     pub bar: Color,
     pub bar_simulated: Color,
+    pub violet: Color,
+    pub cyan: Color,
     pub ok: Color,
     pub warn: Color,
     pub error: Color,
@@ -121,19 +123,21 @@ impl Theme {
 fn dark() -> Theme {
     Theme {
         kind: ThemeKind::Dark,
-        bg: Color::Reset,
-        fg: Color::Rgb(0xe6, 0xe6, 0xe6),
-        accent: Color::Rgb(0x6c, 0xb6, 0xff),
-        dim: Color::Rgb(0x8a, 0x8a, 0x8a),
-        border: Color::Rgb(0x55, 0x55, 0x55),
-        border_focus: Color::Rgb(0x6c, 0xb6, 0xff),
-        selected_bg: Color::Rgb(0x2a, 0x3b, 0x55),
-        selected_fg: Color::Rgb(0xff, 0xff, 0xff),
-        bar: Color::Rgb(0x6c, 0xb6, 0xff),
-        bar_simulated: Color::Rgb(0xd0, 0xa0, 0x30),
-        ok: Color::Rgb(0x7e, 0xd3, 0x21),
-        warn: Color::Rgb(0xe0, 0xb0, 0x00),
-        error: Color::Rgb(0xe0, 0x4b, 0x4b),
+        bg: Color::Rgb(0x12, 0x0e, 0x1c),
+        fg: Color::Rgb(0xf4, 0xee, 0xff),
+        accent: Color::Rgb(0xc0, 0x84, 0xfc),
+        dim: Color::Rgb(0x9b, 0x93, 0xb8),
+        border: Color::Rgb(0x4c, 0x3d, 0x72),
+        border_focus: Color::Rgb(0x2d, 0xd4, 0xbf),
+        selected_bg: Color::Rgb(0x2e, 0x1f, 0x4d),
+        selected_fg: Color::Rgb(0xf8, 0xf5, 0xff),
+        bar: Color::Rgb(0x22, 0xd3, 0xee),
+        bar_simulated: Color::Rgb(0xa7, 0x8b, 0xfa),
+        violet: Color::Rgb(0xc0, 0x84, 0xfc),
+        cyan: Color::Rgb(0x2d, 0xd4, 0xbf),
+        ok: Color::Rgb(0x34, 0xd3, 0x99),
+        warn: Color::Rgb(0xfb, 0xbf, 0x24),
+        error: Color::Rgb(0xfb, 0x71, 0x85),
         no_color: false,
         unicode: true,
     }
@@ -142,19 +146,21 @@ fn dark() -> Theme {
 fn light() -> Theme {
     Theme {
         kind: ThemeKind::Light,
-        bg: Color::Reset,
-        fg: Color::Rgb(0x1a, 0x1a, 0x1a),
-        accent: Color::Rgb(0x09, 0x69, 0xda),
-        dim: Color::Rgb(0x6a, 0x6a, 0x6a),
-        border: Color::Rgb(0xbb, 0xbb, 0xbb),
-        border_focus: Color::Rgb(0x09, 0x69, 0xda),
-        selected_bg: Color::Rgb(0xc8, 0xde, 0xff),
-        selected_fg: Color::Rgb(0x00, 0x00, 0x00),
-        bar: Color::Rgb(0x09, 0x69, 0xda),
-        bar_simulated: Color::Rgb(0xb0, 0x70, 0x00),
-        ok: Color::Rgb(0x1a, 0x7f, 0x37),
-        warn: Color::Rgb(0x9a, 0x67, 0x00),
-        error: Color::Rgb(0xcf, 0x22, 0x2e),
+        bg: Color::Rgb(0xf6, 0xf2, 0xff),
+        fg: Color::Rgb(0x1e, 0x16, 0x32),
+        accent: Color::Rgb(0x7c, 0x3a, 0xed),
+        dim: Color::Rgb(0x6d, 0x63, 0x86),
+        border: Color::Rgb(0xd4, 0xc4, 0xf5),
+        border_focus: Color::Rgb(0x0f, 0x76, 0x6e),
+        selected_bg: Color::Rgb(0xe9, 0xdd, 0xff),
+        selected_fg: Color::Rgb(0x1e, 0x16, 0x32),
+        bar: Color::Rgb(0x0f, 0x76, 0x6e),
+        bar_simulated: Color::Rgb(0x7c, 0x3a, 0xed),
+        violet: Color::Rgb(0x7c, 0x3a, 0xed),
+        cyan: Color::Rgb(0x0f, 0x76, 0x6e),
+        ok: Color::Rgb(0x05, 0x80, 0x4b),
+        warn: Color::Rgb(0xb4, 0x53, 0x09),
+        error: Color::Rgb(0xbe, 0x12, 0x3c),
         no_color: false,
         unicode: true,
     }
@@ -171,24 +177,35 @@ fn no_color(mut t: Theme) -> Theme {
     t.selected_fg = Color::Reset;
     t.bar = Color::Reset;
     t.bar_simulated = Color::Reset;
+    t.violet = Color::Reset;
+    t.cyan = Color::Reset;
     t.ok = Color::Reset;
     t.warn = Color::Reset;
     t.error = Color::Reset;
     t
 }
 
-/// Best-effort downgrade when no truecolor/256 support. Maps RGB→basic.
+/// Best-effort downgrade when no truecolor/256 support. Keeps violet and cyan.
 fn downgrade(mut t: Theme) -> Theme {
     fn basic(c: Color) -> Color {
         match c {
             Color::Rgb(r, g, b) => {
-                let lum = (r as u32 + g as u32 + b as u32) / 3;
-                if lum > 200 {
+                if r > 150 && b > 150 && g + 40 < r.max(b) {
+                    Color::Magenta
+                } else if g > 120 && b > 140 && r + 30 < g.max(b) {
+                    Color::Cyan
+                } else if r > 180 && g > 150 && b < 120 {
+                    Color::Yellow
+                } else if r > g && r > b && r > 140 {
+                    Color::Red
+                } else if g > r && g > b && g > 120 {
+                    Color::Green
+                } else if b > r && b > g && b > 100 {
+                    Color::Blue
+                } else if r as u32 + g as u32 + b as u32 > 480 {
                     Color::White
-                } else if lum > 120 {
+                } else if r as u32 + g as u32 + b as u32 > 180 {
                     Color::Gray
-                } else if lum > 60 {
-                    Color::DarkGray
                 } else {
                     Color::Black
                 }
@@ -196,6 +213,7 @@ fn downgrade(mut t: Theme) -> Theme {
             other => other,
         }
     }
+    t.bg = basic(t.bg);
     t.fg = basic(t.fg);
     t.accent = basic(t.accent);
     t.dim = basic(t.dim);
@@ -205,6 +223,8 @@ fn downgrade(mut t: Theme) -> Theme {
     t.selected_fg = basic(t.selected_fg);
     t.bar = basic(t.bar);
     t.bar_simulated = basic(t.bar_simulated);
+    t.violet = basic(t.violet);
+    t.cyan = basic(t.cyan);
     t.ok = basic(t.ok);
     t.warn = basic(t.warn);
     t.error = basic(t.error);

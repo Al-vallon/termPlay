@@ -73,9 +73,20 @@ pub struct Artist {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderData {
     Mock,
-    Local { path: PathBuf },
-    // YouTube { video_id: String, channel: String },   // (later, M5)
-    // Radio { ... },                                    // (later, M6)
+    Local {
+        path: PathBuf,
+    },
+    /// M5 YouTube provider-specific; **common metadata separate**. No secrets.
+    YouTube {
+        video_id: String,
+        channel: String,
+        url: String,
+    },
+    /// M6 internet radio; common metadata separate.
+    Radio {
+        url: String,
+        name: String,
+    },
     Other(String),
 }
 
@@ -143,6 +154,10 @@ pub struct PlaybackResource {
     pub duration: Option<Duration>,
     /// Temporary URLs (e.g. future YouTube) may expire; flagged here.
     pub temporary: bool,
+    /// Open an mpv video window for this load. Off unless the user asked.
+    pub show_video: bool,
+    /// Separate audio URL when `target` is a video-only stream (YouTube DASH).
+    pub audio_track: Option<String>,
 }
 
 impl PlaybackResource {
@@ -152,6 +167,8 @@ impl PlaybackResource {
             target: target.into(),
             duration,
             temporary: false,
+            show_video: false,
+            audio_track: None,
         }
     }
 }
@@ -161,16 +178,23 @@ pub fn resource_for(entry: &QueueEntry) -> PlaybackResource {
     let target = match &entry.track.provider {
         ProviderData::Mock => format!("mock://{}", entry.track.id.0),
         ProviderData::Local { path } => path.to_string_lossy().into_owned(),
+        ProviderData::YouTube { url, .. } => url.clone(),
+        ProviderData::Radio { url, .. } => url.clone(),
         ProviderData::Other(s) => s.clone(),
     };
     let kind = match &entry.track.provider {
         ProviderData::Local { .. } => PlaybackResourceKind::File,
+        ProviderData::YouTube { .. } => PlaybackResourceKind::Url,
+        ProviderData::Radio { .. } => PlaybackResourceKind::Stream,
         _ => PlaybackResourceKind::Mock,
     };
+    let temporary = matches!(entry.track.provider, ProviderData::YouTube { .. });
     PlaybackResource {
         kind,
         target,
         duration: entry.track.duration,
-        temporary: false,
+        temporary,
+        show_video: false,
+        audio_track: None,
     }
 }

@@ -7,6 +7,12 @@ use crate::core::model::resource_for;
 use crate::core::player::{PlaybackStatus, PlayerCommand, PlayerEvent, Volume};
 use crate::core::state::{AppState, Focus, PlaybackState, UiMode};
 
+/// `/help` in the search box opens the command list instead of yt-dlp.
+pub(crate) fn is_help_query(query: &str) -> bool {
+    let q = query.trim().trim_start_matches('/');
+    !q.is_empty() && q.eq_ignore_ascii_case("help")
+}
+
 pub fn update(state: &mut AppState, event: AppEvent) -> Effects {
     match event {
         AppEvent::Resize { width, height } => {
@@ -86,12 +92,15 @@ fn apply_command(state: &mut AppState, cmd: Command) -> Effects {
             Effects::none()
         }
         Command::SearchSubmit => {
-            // Hook only: no provider query in milestone 1.
-            state.status_line = format!(
-                "search '{}': not implemented in milestone 1",
-                state.search_query
-            );
-            state.mode = UiMode::Normal;
+            // `/help` opens the command list. `app` skips yt-dlp for that query.
+            let help = is_help_query(&state.search_query);
+            state.search_query.clear();
+            if help {
+                state.mode = UiMode::Help;
+                state.status_line = "/help — Esc to close".into();
+            } else {
+                state.mode = UiMode::Normal;
+            }
             Effects::none()
         }
         Command::SearchCancel => {
@@ -112,6 +121,15 @@ fn apply_command(state: &mut AppState, cmd: Command) -> Effects {
         Command::CycleTheme => {
             state.theme_kind = state.theme_kind.cycle();
             state.status_line = format!("theme: {}", state.theme_kind.label());
+            Effects::none()
+        }
+        Command::ToggleDisplayVideo => {
+            state.display_video = !state.display_video;
+            state.status_line = if state.display_video {
+                "display video on — Enter to apply".into()
+            } else {
+                "display video off — Enter to apply".into()
+            };
             Effects::none()
         }
     }
@@ -275,6 +293,11 @@ fn apply_player_event(state: &mut AppState, event: PlayerEvent) -> Effects {
             state.status_line = "player reconnected".into();
             Effects::none()
         }
+        PlayerEvent::StreamTitle(title) => {
+            // M6 radio ICY title; not a playback failure
+            state.status_line = format!("stream: {title}");
+            Effects::none()
+        }
     }
 }
 
@@ -282,7 +305,7 @@ fn apply_player_event(state: &mut AppState, event: PlayerEvent) -> Effects {
 mod tests {
     use super::*;
     use crate::core::event::Command;
-    use crate::core::state::AppState;
+    use crate::core::state::{AppState, UiMode};
 
     fn app() -> AppState {
         AppState::new_mock()
@@ -412,6 +435,18 @@ mod tests {
     }
 
     #[test]
+    fn display_video_toggles_without_loading() {
+        let mut s = app();
+        assert!(!s.display_video);
+        let fx = update(&mut s, AppEvent::Input(Command::ToggleDisplayVideo));
+        assert!(s.display_video);
+        assert!(fx.player.is_empty());
+        assert!(s.status_line.contains("Enter"));
+        update(&mut s, AppEvent::Input(Command::ToggleDisplayVideo));
+        assert!(!s.display_video);
+    }
+
+    #[test]
     fn help_toggles() {
         let mut s = app();
         update(&mut s, AppEvent::Input(Command::Help));
@@ -428,6 +463,17 @@ mod tests {
         update(&mut s, AppEvent::Input(Command::SearchInput('a')));
         update(&mut s, AppEvent::Input(Command::SearchSubmit));
         assert_eq!(s.mode, UiMode::Normal);
-        assert!(s.status_line.contains("not implemented in milestone 1"));
+    }
+
+    #[test]
+    fn slash_help_opens_the_command_list() {
+        let mut s = app();
+        update(&mut s, AppEvent::Input(Command::Search));
+        for c in ['h', 'e', 'l', 'p'] {
+            update(&mut s, AppEvent::Input(Command::SearchInput(c)));
+        }
+        update(&mut s, AppEvent::Input(Command::SearchSubmit));
+        assert_eq!(s.mode, UiMode::Help);
+        assert!(s.search_query.is_empty());
     }
 }

@@ -81,6 +81,12 @@ jobs:
       - name: Build macOS or Windows binary
         if: runner.os != 'Linux'
         run: cargo build --release --locked --target ${{ matrix.target }}
+              
+      - name: Debug output dir
+        shell: bash
+        run: |
+          ls -la target || true
+          find . -maxdepth 4 -type f -name 'termplay*' -not -path './.git/*' || true
 
       - name: Package archive
         shell: bash

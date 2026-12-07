@@ -4,6 +4,7 @@ use crate::core::event::{AppEvent, Command, Effects};
 use crate::core::model::resource_for;
 use crate::core::player::{PlaybackStatus, PlayerCommand, PlayerEvent, Volume};
 use crate::core::state::{AppState, Focus, PlaybackState, UiMode};
+use std::time::Duration;
 
 pub(crate) fn is_help_query(query: &str) -> bool {
     let q = query.trim().trim_start_matches('/');

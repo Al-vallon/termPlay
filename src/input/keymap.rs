@@ -31,6 +31,16 @@ impl Keymap {
     }
 
     fn map_normal_key(&self, key: KeyInput) -> Command {
+        // Tab is a quick panel-navigation shortcut. BackTab and Shift+Tab
+        // move in the opposite direction; arrows and h/l remain available.
+        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            return if key.modifiers.shift || matches!(key.code, KeyCode::BackTab) {
+                Command::Left
+            } else {
+                Command::Right
+            };
+        }
+
         let k = &self.keys;
 
         // configurable bindings first
@@ -166,6 +176,7 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("k / ↑", "up"),
     ("h / ←", "left panel"),
     ("l / →", "right panel"),
+    ("Tab / Shift+Tab", "next / previous panel"),
     ("Enter", "play — applies display video"),
     ("Space", "pause/resume"),
     ("n", "next"),
@@ -194,72 +205,41 @@ mod tests {
     #[test]
     fn vim_and_arrows_both_work() {
         let km = Keymap::default();
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('j')), UiMode::Normal),
-            Command::Down
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Down), UiMode::Normal),
-            Command::Down
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('k')), UiMode::Normal),
-            Command::Up
-        );
+        assert_eq!(km.map_key(key(KeyCode::Char('j')), UiMode::Normal), Command::Down);
+        assert_eq!(km.map_key(key(KeyCode::Down), UiMode::Normal), Command::Down);
+        assert_eq!(km.map_key(key(KeyCode::Char('k')), UiMode::Normal), Command::Up);
         assert_eq!(km.map_key(key(KeyCode::Up), UiMode::Normal), Command::Up);
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('h')), UiMode::Normal),
-            Command::Left
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Left), UiMode::Normal),
-            Command::Left
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('l')), UiMode::Normal),
-            Command::Right
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Right), UiMode::Normal),
-            Command::Right
-        );
+        assert_eq!(km.map_key(key(KeyCode::Char('h')), UiMode::Normal), Command::Left);
+        assert_eq!(km.map_key(key(KeyCode::Left), UiMode::Normal), Command::Left);
+        assert_eq!(km.map_key(key(KeyCode::Char('l')), UiMode::Normal), Command::Right);
+        assert_eq!(km.map_key(key(KeyCode::Right), UiMode::Normal), Command::Right);
+    }
+
+    #[test]
+    fn tab_cycles_panel_focus_in_normal_mode() {
+        let km = Keymap::default();
+        assert_eq!(km.map_key(key(KeyCode::Tab), UiMode::Normal), Command::Right);
+        assert_eq!(km.map_key(key(KeyCode::BackTab), UiMode::Normal), Command::Left);
+        let shift_tab = KeyInput {
+            code: KeyCode::Tab,
+            modifiers: Modifiers { shift: true, ..Default::default() },
+        };
+        assert_eq!(km.map_key(shift_tab, UiMode::Normal), Command::Left);
+        // Tab is not swallowed while searching; text entry remains mode-specific.
+        assert_eq!(km.map_key(key(KeyCode::Tab), UiMode::Search), Command::None);
     }
 
     #[test]
     fn core_keys_map() {
         let km = Keymap::default();
-        assert_eq!(
-            km.map_key(key(KeyCode::Enter), UiMode::Normal),
-            Command::Select
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Char(' ')), UiMode::Normal),
-            Command::TogglePause
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('n')), UiMode::Normal),
-            Command::Next
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('p')), UiMode::Normal),
-            Command::Previous
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('q')), UiMode::Normal),
-            Command::Quit
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('x')), UiMode::Normal),
-            Command::ToggleDisplayVideo
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('/')), UiMode::Normal),
-            Command::Search
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('?')), UiMode::Normal),
-            Command::Help
-        );
+        assert_eq!(km.map_key(key(KeyCode::Enter), UiMode::Normal), Command::Select);
+        assert_eq!(km.map_key(key(KeyCode::Char(' ')), UiMode::Normal), Command::TogglePause);
+        assert_eq!(km.map_key(key(KeyCode::Char('n')), UiMode::Normal), Command::Next);
+        assert_eq!(km.map_key(key(KeyCode::Char('p')), UiMode::Normal), Command::Previous);
+        assert_eq!(km.map_key(key(KeyCode::Char('q')), UiMode::Normal), Command::Quit);
+        assert_eq!(km.map_key(key(KeyCode::Char('x')), UiMode::Normal), Command::ToggleDisplayVideo);
+        assert_eq!(km.map_key(key(KeyCode::Char('/')), UiMode::Normal), Command::Search);
+        assert_eq!(km.map_key(key(KeyCode::Char('?')), UiMode::Normal), Command::Help);
     }
 
     #[test]
@@ -267,10 +247,7 @@ mod tests {
         let km = Keymap::default();
         let k = KeyInput {
             code: KeyCode::Char('c'),
-            modifiers: Modifiers {
-                ctrl: true,
-                ..Default::default()
-            },
+            modifiers: Modifiers { ctrl: true, ..Default::default() },
         };
         assert_eq!(km.map_key(k, UiMode::Search), Command::Quit);
         assert_eq!(km.map_key(k, UiMode::Help), Command::Quit);
@@ -280,47 +257,22 @@ mod tests {
     #[test]
     fn search_mode_captures_text() {
         let km = Keymap::default();
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('a')), UiMode::Search),
-            Command::SearchInput('a')
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Backspace), UiMode::Search),
-            Command::SearchBackspace
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Esc), UiMode::Search),
-            Command::SearchCancel
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Enter), UiMode::Search),
-            Command::SearchSubmit
-        );
+        assert_eq!(km.map_key(key(KeyCode::Char('a')), UiMode::Search), Command::SearchInput('a'));
+        assert_eq!(km.map_key(key(KeyCode::Backspace), UiMode::Search), Command::SearchBackspace);
+        assert_eq!(km.map_key(key(KeyCode::Esc), UiMode::Search), Command::SearchCancel);
+        assert_eq!(km.map_key(key(KeyCode::Enter), UiMode::Search), Command::SearchSubmit);
     }
 
     #[test]
     fn configurable_keys_remap() {
-        let keys = KeysConfig {
-            quit: "x".into(),
-            next: "right".into(),
-            ..Default::default()
-        };
+        let keys = KeysConfig { quit: "x".into(), next: "right".into(), ..Default::default() };
         let km = Keymap::new(keys);
-        assert_eq!(
-            km.map_key(key(KeyCode::Char('x')), UiMode::Normal),
-            Command::Quit
-        );
-        assert_eq!(
-            km.map_key(key(KeyCode::Right), UiMode::Normal),
-            Command::Next
-        );
+        assert_eq!(km.map_key(key(KeyCode::Char('x')), UiMode::Normal), Command::Quit);
+        assert_eq!(km.map_key(key(KeyCode::Right), UiMode::Normal), Command::Next);
     }
 
     #[test]
     fn back_compat_map_key() {
-        assert_eq!(
-            map_key(key(KeyCode::Char('j')), UiMode::Normal),
-            Command::Down
-        );
+        assert_eq!(map_key(key(KeyCode::Char('j')), UiMode::Normal), Command::Down);
     }
 }

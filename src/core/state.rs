@@ -8,11 +8,11 @@ use crate::core::queue::Queue;
 use crate::core::spectrum::SpectrumFrame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemeKind { Dark, Light, Adaptive }
+pub enum ThemeKind { Dark, Light, Adaptive, Custom }
 impl ThemeKind {
-    pub fn cycle(self) -> Self { match self { Self::Dark => Self::Light, Self::Light => Self::Adaptive, Self::Adaptive => Self::Dark } }
-    pub fn label(self) -> &'static str { match self { Self::Dark => "dark", Self::Light => "light", Self::Adaptive => "adaptive" } }
-    pub fn parse(s: &str) -> Option<Self> { match s.trim().to_lowercase().as_str() { "dark" => Some(Self::Dark), "light" => Some(Self::Light), "adaptive" => Some(Self::Adaptive), _ => None } }
+    pub fn cycle(self) -> Self { match self { Self::Dark => Self::Light, Self::Light => Self::Adaptive, Self::Adaptive => Self::Custom, Self::Custom => Self::Dark } }
+    pub fn label(self) -> &'static str { match self { Self::Dark => "dark", Self::Light => "light", Self::Adaptive => "adaptive", Self::Custom => "custom" } }
+    pub fn parse(s: &str) -> Option<Self> { match s.trim().to_lowercase().as_str() { "dark" => Some(Self::Dark), "light" => Some(Self::Light), "adaptive" => Some(Self::Adaptive), "custom" => Some(Self::Custom), _ => None } }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,9 +26,7 @@ impl Focus {
 pub enum UiMode { Normal, Search, Help, Errors }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppErrorRecord {
-    pub message: String,
-}
+pub struct AppErrorRecord { pub message: String }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackState {
@@ -46,13 +44,28 @@ impl PlaybackState {
 
 #[derive(Debug, Clone)]
 pub struct AppState {
-    pub library: Vec<Track>, pub queue: Queue, pub playback: PlaybackState,
-    pub volume: Volume, pub theme_kind: ThemeKind, pub focus: Focus, pub mode: UiMode,
-    pub search_query: String, pub size: (u16, u16), pub spectrum: SpectrumFrame,
-    pub status_line: String, pub results_query: String, pub capture_note: String,
-    pub should_quit: bool, pub simulated: bool, pub tick: u64,
-    pub no_color: bool, pub unicode: bool, pub visualizer_enabled: bool,
-    pub origin: LibraryOrigin, pub youtube_ready: bool, pub local_count: usize,
+    pub library: Vec<Track>,
+    pub queue: Queue,
+    pub playback: PlaybackState,
+    pub volume: Volume,
+    pub theme_kind: ThemeKind,
+    pub focus: Focus,
+    pub mode: UiMode,
+    pub search_query: String,
+    pub size: (u16, u16),
+    pub spectrum: SpectrumFrame,
+    pub status_line: String,
+    pub results_query: String,
+    pub capture_note: String,
+    pub should_quit: bool,
+    pub simulated: bool,
+    pub tick: u64,
+    pub no_color: bool,
+    pub unicode: bool,
+    pub visualizer_enabled: bool,
+    pub origin: LibraryOrigin,
+    pub youtube_ready: bool,
+    pub local_count: usize,
     pub display_video: bool,
     /// Session-only error history, capped to keep the TUI bounded.
     pub errors: Vec<AppErrorRecord>,
@@ -82,9 +95,7 @@ impl AppState {
     pub fn push_error(&mut self, message: impl Into<String>) {
         const MAX_ERRORS: usize = 100;
         self.errors.push(AppErrorRecord { message: message.into() });
-        if self.errors.len() > MAX_ERRORS {
-            self.errors.remove(0);
-        }
+        if self.errors.len() > MAX_ERRORS { self.errors.remove(0); }
         self.error_selected = self.errors.len().saturating_sub(1);
     }
 
@@ -98,6 +109,20 @@ impl AppState {
 }
 
 pub fn mock_tracks() -> Vec<Track> {
-    let data = [("m1","Ferris Theme","Rustacean Orchestra","Rust Symphony",183),("m2","Borrow Checker Blues","Ownership Quartet","Lifetimes",214),("m3","Zero-Cost Abstractions","Monomorph Mix","Optimized",258),("m4","Async Lullaby","Tokio Trio","Reactor Dreams",196),("m5","Cargo Nights","The Builders","Lockfile",172),("m6","Unsafe (Do Not Use)","FFI Folk","Boundary",241),("m7","Clippy's Advice","Lint Ensemble","Pedantic",199),("m8","Heap and Stack","Memory Choir","Allocation",227)];
-    data.iter().map(|(id,title,artist,album,secs)| Track { id: TrackId((*id).into()), title: (*title).into(), artists: vec![Artist { name: (*artist).into() }], album: Some((*album).into()), duration: Some(Duration::from_secs(*secs)), source: Source::Mock, kind: TrackKind::Audio, provider: ProviderData::Mock }).collect()
+    let data = [
+        ("m1", "Ferris Theme", "Rustacean Orchestra", "Rust Symphony", 183),
+        ("m2", "Borrow Checker Blues", "Ownership Quartet", "Lifetimes", 214),
+        ("m3", "Zero-Cost Abstractions", "Monomorph Mix", "Optimized", 258),
+        ("m4", "Async Lullaby", "Tokio Trio", "Reactor Dreams", 196),
+        ("m5", "Cargo Nights", "The Builders", "Lockfile", 172),
+        ("m6", "Unsafe (Do Not Use)", "FFI Folk", "Boundary", 241),
+        ("m7", "Clippy's Advice", "Lint Ensemble", "Pedantic", 199),
+        ("m8", "Heap and Stack", "Memory Choir", "Allocation", 227),
+    ];
+    data.iter().map(|(id, title, artist, album, secs)| Track {
+        id: TrackId((*id).into()), title: (*title).into(),
+        artists: vec![Artist { name: (*artist).into() }], album: Some((*album).into()),
+        duration: Some(Duration::from_secs(*secs)), source: Source::Mock,
+        kind: TrackKind::Audio, provider: ProviderData::Mock,
+    }).collect()
 }

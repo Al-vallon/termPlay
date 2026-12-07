@@ -10,6 +10,7 @@ This section describes the current behavior and structure of termPlay. It is mai
 - [Playback](playback.md) — player interface, mpv JSON IPC, process lifecycle, and fallback behavior.
 - [Sources](sources.md) — local files, YouTube through yt-dlp, and internet radio adapters.
 - [Configuration](configuration.md) — configuration path, supported sections, defaults, and constraints.
+- [Custom themes](custom-themes.md) — define a custom semantic color palette in TOML.
 - [Visualization](visualization.md) — PipeWire capture, FFT processing, and simulated fallback.
 - [Development](development.md) — repository layout, build checks, tests, and contribution practices.
 - [Security](security.md) — subprocess execution, IPC endpoints, credential handling, and failure management.

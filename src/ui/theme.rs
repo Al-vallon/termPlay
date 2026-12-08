@@ -77,8 +77,49 @@ fn no_color(mut t: Theme) -> Theme {
     t.bg=Color::Reset; t.fg=Color::Reset; t.accent=Color::Reset; t.dim=Color::Reset; t.border=Color::Reset; t.border_focus=Color::Reset; t.selected_bg=Color::Reset; t.selected_fg=Color::Reset; t.bar=Color::Reset; t.bar_simulated=Color::Reset; t.violet=Color::Reset; t.cyan=Color::Reset; t.ok=Color::Reset; t.warn=Color::Reset; t.error=Color::Reset; t
 }
 fn downgrade(mut t: Theme) -> Theme {
-    fn basic(c: Color) -> Color { match c { Color::Rgb(r,g,b) => if r>150 && b>150 && g+40<r.max(b) { Color::Magenta } else if g>120 && b>140 && r+30<g.max(b) { Color::Cyan } else if r>180 && g>150 && b<120 { Color::Yellow } else if r>g && r>b && r>140 { Color::Red } else if g>r && g>b && g>120 { Color::Green } else if b>r && b>g && b>100 { Color::Blue } else if r as u32+g as u32+b as u32>480 { Color::White } else if r as u32+g as u32+b as u32>180 { Color::Gray } else { Color::Black } }, other => other } }
-    t.bg=basic(t.bg); t.fg=basic(t.fg); t.accent=basic(t.accent); t.dim=basic(t.dim); t.border=basic(t.border); t.border_focus=basic(t.border_focus); t.selected_bg=basic(t.selected_bg); t.selected_fg=basic(t.selected_fg); t.bar=basic(t.bar); t.bar_simulated=basic(t.bar_simulated); t.violet=basic(t.violet); t.cyan=basic(t.cyan); t.ok=basic(t.ok); t.warn=basic(t.warn); t.error=basic(t.error); t
+    fn basic(c: Color) -> Color {
+        match c {
+            Color::Rgb(r, g, b) => {
+                if r > 150 && b > 150 && g + 40 < r.max(b) {
+                    Color::Magenta
+                } else if g > 120 && b > 140 && r + 30 < g.max(b) {
+                    Color::Cyan
+                } else if r > 180 && g > 150 && b < 120 {
+                    Color::Yellow
+                } else if r > g && r > b && r > 140 {
+                    Color::Red
+                } else if g > r && g > b && g > 120 {
+                    Color::Green
+                } else if b > r && b > g && b > 100 {
+                    Color::Blue
+                } else if r as u32 + g as u32 + b as u32 > 480 {
+                    Color::White
+                } else if r as u32 + g as u32 + b as u32 > 180 {
+                    Color::Gray
+                } else {
+                    Color::Black
+                }
+            }
+            other => other,
+        }
+    }
+
+    t.bg = basic(t.bg);
+    t.fg = basic(t.fg);
+    t.accent = basic(t.accent);
+    t.dim = basic(t.dim);
+    t.border = basic(t.border);
+    t.border_focus = basic(t.border_focus);
+    t.selected_bg = basic(t.selected_bg);
+    t.selected_fg = basic(t.selected_fg);
+    t.bar = basic(t.bar);
+    t.bar_simulated = basic(t.bar_simulated);
+    t.violet = basic(t.violet);
+    t.cyan = basic(t.cyan);
+    t.ok = basic(t.ok);
+    t.warn = basic(t.warn);
+    t.error = basic(t.error);
+    t
 }
 
 #[cfg(test)]

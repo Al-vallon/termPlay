@@ -10,7 +10,7 @@ use crate::core::spectrum::SpectrumFrame;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeKind { Dark, Light, Adaptive, Custom, Hacker, Synthwave }
 impl ThemeKind {
-    pub fn cycle(self) -> Self { match self { Self::Dark => Self::Light, Self::Light => Self::Adaptive, Self::Adaptive => Self::Custom, Self::Custom => Self::Hacker, Self::Hacker => Self::Synthwave, Self::Synthwave => Self::Dark } }
+    pub fn cycle(self) -> Self { match self { Self::Dark => Self::Light, Self::Light => Self::Adaptive, Self::Adaptive => Self::Custom, Self::Custom => Self::Hacker, Self::Hacker => Self::Synthwave } }
     pub fn label(self) -> &'static str { match self { Self::Dark => "dark", Self::Light => "light", Self::Adaptive => "adaptive", Self::Custom => "custom", Self::Hacker => "hacker", Self::Synthwave => "synthwave" } }
     pub fn parse(s: &str) -> Option<Self> { match s.trim().to_lowercase().as_str() { "dark" => Some(Self::Dark), "light" => Some(Self::Light), "adaptive" => Some(Self::Adaptive), "custom" => Some(Self::Custom), "hacker" => Some(Self::Hacker), "synthwave" => Some(Self::Synthwave), _ => None } }
 }
@@ -101,28 +101,29 @@ impl AppState {
 
     pub fn new_local(tracks: Vec<Track>) -> Self {
         let mut s = Self::new_mock();
-        let entries: Vec<QueueEntry> = tracks.iter().enumerate().map(|(i, t)| QueueEntry { id: QueueEntryId(format!("local-q{i}")), track: t.clone() }).collect();
-        s.library = tracks; s.queue = Queue::new(entries); s.simulated = false;
-        s.origin = LibraryOrigin::Local; s.local_count = s.library.len();
-        s.status_line = "local files — / to search YouTube, or paste a playlist URL".into(); s
+        s.library = tracks.clone();
+        s.queue = Queue::from_tracks(&tracks, "local-q");
+        s.simulated = false;
+        s.origin = LibraryOrigin::Local;
+        s.local_count = s.library.len();
+        s.status_line = "local files — / to search YouTube, or paste a playlist URL".into();
+        s
+    }
+
+    /// Replace the visible library and rebuild its queue from the same track list.
+    pub fn replace_library(&mut self, tracks: Vec<Track>, id_prefix: &str) {
+        self.queue = Queue::from_tracks(&tracks, id_prefix);
+        self.library = tracks;
+    }
+
+    /// Append unique tracks while preserving the highlighted and playing indexes.
+    pub fn append_library(&mut self, tracks: Vec<Track>, id_prefix: &str) {
+        let appended = self.queue.append_tracks(tracks, id_prefix);
+        self.library.extend(appended);
     }
 }
 
 pub fn mock_tracks() -> Vec<Track> {
-    let data = [
-        ("m1", "Ferris Theme", "Rustacean Orchestra", "Rust Symphony", 183),
-        ("m2", "Borrow Checker Blues", "Ownership Quartet", "Lifetimes", 214),
-        ("m3", "Zero-Cost Abstractions", "Monomorph Mix", "Optimized", 258),
-        ("m4", "Async Lullaby", "Tokio Trio", "Reactor Dreams", 196),
-        ("m5", "Cargo Nights", "The Builders", "Lockfile", 172),
-        ("m6", "Unsafe (Do Not Use)", "FFI Folk", "Boundary", 241),
-        ("m7", "Clippy's Advice", "Lint Ensemble", "Pedantic", 199),
-        ("m8", "Heap and Stack", "Memory Choir", "Allocation", 227),
-    ];
-    data.iter().map(|(id, title, artist, album, secs)| Track {
-        id: TrackId((*id).into()), title: (*title).into(),
-        artists: vec![Artist { name: (*artist).into() }], album: Some((*album).into()),
-        duration: Some(Duration::from_secs(*secs)), source: Source::Mock,
-        kind: TrackKind::Audio, provider: ProviderData::Mock,
-    }).collect()
+    let data = [("m1", "Ferris Theme", "Rustacean Orchestra", "Rust Symphony", 183), ("m2", "Borrow Checker Blues", "Ownership Quartet", "Lifetimes", 214), ("m3", "Zero-Cost Abstractions", "Monomorph Mix", "Optimized", 258), ("m4", "Async Lullaby", "Tokio Trio", "Reactor Dreams", 196), ("m5", "Cargo Nights", "The Builders", "Lockfile", 172), ("m6", "Unsafe (Do Not Use)", "FFI Folk", "Boundary", 241), ("m7", "Clippy's Advice", "Lint Ensemble", "Pedantic", 199), ("m8", "Heap and Stack", "Memory Choir", "Allocation", 227)];
+    data.iter().map(|(id, title, artist, album, secs)| Track { id: TrackId((*id).into()), title: (*title).into(), artists: vec![Artist { name: (*artist).into() }], album: Some((*album).into()), duration: Some(Duration::from_secs(*secs)), source: Source::Mock, kind: TrackKind::Audio, provider: ProviderData::Mock }).collect()
 }

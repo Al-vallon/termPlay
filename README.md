@@ -56,6 +56,33 @@ Set `TERMPLAY_INSTALL_PREFIX` to change the default prefix. The installer create
 
 Use `--vendor` to include discovered mpv libraries and the yt-dlp Python package when the host environment permits it. Host-specific loader, kernel, and Python dependencies may still be required.
 
+### Docker
+
+The GitHub Actions workflow publishes a multi-platform image (`linux/amd64` and `linux/arm64`) to GitHub Container Registry when changes are pushed to `main`. Pull the latest image with:
+
+```sh
+docker pull ghcr.io/al-vallon/termplay:latest
+```
+
+Run it interactively and mount your local music directory at `/music` (the container's default music directory):
+
+```sh
+docker run --rm -it \
+  -v "$HOME/Music:/music:ro" \
+  ghcr.io/al-vallon/termplay:latest
+```
+
+Remove `:ro` if you want the container to be able to modify files in the mounted directory. To build the image yourself from a clone of this repository, run these commands from the repository root:
+
+```sh
+docker build -t termplay .
+docker run --rm -it \
+  -v "$HOME/Music:/music:ro" \
+  termplay
+```
+
+The image includes `mpv` and `yt-dlp`. Docker does not automatically connect the container to the host's audio devices, so real audio output may require additional host-specific device and permission configuration; YouTube features also require network access. The terminal must be interactive (`-it`) to use the keyboard-driven interface.
+
 ## Usage
 
 Start the application:
@@ -122,7 +149,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets
 ```
 
-The project uses a single-crate modular monolith. The core is independent of terminal and playback APIs. See the [documentation index](docs/README.md) for architecture and implementation details. The architectural decision is recorded in [ADR-0001](docs/adr/0001-modular-monolith.md).
+The project uses a single-crate modular monolith. The core is independent of terminal and playback APIs. See the [documentation index](docs/README.md) for architecture and implementation details.
 
 ## Security
 

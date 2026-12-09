@@ -6,6 +6,7 @@
 pub fn is_youtube_url(query: &str) -> bool {
     let query = query.trim().to_ascii_lowercase();
     query.starts_with("ytsearch")
+        || query.starts_with("yt-search")
         || query.contains("youtube.com")
         || query.contains("youtu.be")
 }
@@ -18,13 +19,16 @@ pub fn is_playlist_url(query: &str) -> bool {
 
 /// True for a typed text search, rather than a watch URL or playlist URL.
 pub fn is_text_search(query: &str) -> bool {
-    !is_youtube_url(query) || query.trim().starts_with("ytsearch")
+    let query = query.trim().to_ascii_lowercase();
+    query.starts_with("ytsearch")
+        || query.starts_with("yt-search")
+        || (!is_youtube_url(&query) && !is_playlist_url(&query))
 }
 
 /// True when a target still points at a YouTube page instead of a playable media URL.
 pub fn is_unresolved_youtube(target: &str) -> bool {
     let lower = target.trim().to_ascii_lowercase();
-    if lower.starts_with("ytsearch") {
+    if lower.starts_with("ytsearch") || lower.starts_with("yt-search") {
         return true;
     }
 
@@ -51,6 +55,7 @@ mod tests {
     fn classifies_text_urls_and_playlists() {
         assert!(is_text_search("daft punk"));
         assert!(is_text_search("ytsearch:daft punk"));
+        assert!(is_text_search("yt-search:daft punk"));
         assert!(!is_text_search("https://www.youtube.com/watch?v=abc"));
         assert!(is_playlist_url("https://www.youtube.com/playlist?list=abc"));
         assert!(is_playlist_url("https://youtube.com/watch?v=abc&list=abc"));

@@ -44,40 +44,48 @@ pub const BESTAUDIO_FORMAT: &str = "bestaudio";
 /// Progressive or DASH pair. Height cap keeps the window reasonable.
 pub const VIDEO_FORMAT: &str = "bv*[height<=1080]+ba/b";
 
-/// Video+audio argv. No `--no-video` (that would drop the picture). No shell.
-pub fn ytdlp_video_args(url: &str) -> Vec<String> {
-    vec![
+/// Shared safe prefix. No shell, no cookies, no config. The target stays after `--`.
+fn json_argv(middle: impl IntoIterator<Item = String>, target: String) -> Vec<String> {
+    let mut args = vec![
         "--no-config".into(),
         "--no-cache-dir".into(),
         "--no-cookies".into(),
         "--no-warnings".into(),
-        "--no-playlist".into(),
-        "--skip-download".into(),
-        "--dump-single-json".into(),
-        "--format".into(),
-        VIDEO_FORMAT.into(),
-        "--".into(),
+    ];
+    args.extend(middle);
+    args.push("--".into());
+    args.push(target);
+    args
+}
+
+/// Video+audio argv. No `--no-video` (that would drop the picture). No shell.
+pub fn ytdlp_video_args(url: &str) -> Vec<String> {
+    json_argv(
+        [
+            "--no-playlist".into(),
+            "--skip-download".into(),
+            "--dump-single-json".into(),
+            "--format".into(),
+            VIDEO_FORMAT.into(),
+        ],
         url.into(),
-    ]
+    )
 }
 
 /// Build safe argv. **No shell.** `url` after `--`.
 pub fn ytdlp_args(url: &str) -> Vec<String> {
-    vec![
-        "--no-config".into(),
-        "--no-cache-dir".into(),
-        "--no-cookies".into(),
-        "--no-warnings".into(),
-        "--no-playlist".into(),
-        "--no-video".into(),
-        "--skip-download".into(),
-        "--dump-single-json".into(),
-        "--format".into(),
-        BESTAUDIO_FORMAT.into(),
-        // no DRM bypass; no paid/private; anonymous where supported
-        "--".into(),
+    // no DRM bypass; no paid/private; anonymous where supported
+    json_argv(
+        [
+            "--no-playlist".into(),
+            "--no-video".into(),
+            "--skip-download".into(),
+            "--dump-single-json".into(),
+            "--format".into(),
+            BESTAUDIO_FORMAT.into(),
+        ],
         url.into(),
-    ]
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -120,32 +128,8 @@ impl YtDlp {
         url: &str,
         cancel: &Cancellation,
     ) -> Result<PlaybackResource, SourceError> {
-        if cancel.is_cancelled() {
-            return Err(PlayerError::Other("cancelled".into()));
-        }
-        if !self.available() {
-            return Err(PlayerError::Unavailable("yt-dlp not found".into()));
-        }
-
-        let child = Command::new(&self.path) // no shell; argv; `--`
-            .args(ytdlp_args(url))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| PlayerError::Unavailable(format!("spawn yt-dlp: {e}")))?;
-
-        let output = capture_stdout(child, cancel, self.timeout)?;
-        if !output.status.success() {
-            // private/unavailable/geo/rate-limit/network → Unavailable; not retry infinitely
-            return Err(PlayerError::Unavailable(format!(
-                "yt-dlp exit {}",
-                output.status.code().unwrap_or(-1)
-            )));
-        }
-
-        let json: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| PlayerError::LoadFailed(format!("yt-dlp json: {e}")))?;
+        // private/unavailable/geo/rate-limit/network → Unavailable; not retried
+        let json = self.run_json(ytdlp_args(url), cancel)?;
         parse_audio_resource(&json)
     }
 
@@ -156,28 +140,7 @@ impl YtDlp {
         url: &str,
         cancel: &Cancellation,
     ) -> Result<PlaybackResource, SourceError> {
-        if cancel.is_cancelled() {
-            return Err(PlayerError::Other("cancelled".into()));
-        }
-        if !self.available() {
-            return Err(PlayerError::Unavailable("yt-dlp not found".into()));
-        }
-        let child = Command::new(&self.path)
-            .args(ytdlp_video_args(url))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| PlayerError::Unavailable(format!("spawn yt-dlp: {e}")))?;
-        let output = capture_stdout(child, cancel, self.timeout)?;
-        if !output.status.success() {
-            return Err(PlayerError::Unavailable(format!(
-                "yt-dlp exit {}",
-                output.status.code().unwrap_or(-1)
-            )));
-        }
-        let json: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| PlayerError::LoadFailed(format!("yt-dlp json: {e}")))?;
+        let json = self.run_json(ytdlp_video_args(url), cancel)?;
         parse_video_resource(&json)
     }
 }
@@ -480,22 +443,19 @@ pub fn ytdlp_search_args(query: &str, limit: usize) -> Vec<String> {
 pub fn ytdlp_search_page_args(query: &str, start: usize, end: usize) -> Vec<String> {
     let start = start.max(1).min(SEARCH_HARD_CAP);
     let end = end.max(start).min(SEARCH_HARD_CAP);
-    vec![
-        "--no-config".into(),
-        "--no-cache-dir".into(),
-        "--no-cookies".into(),
-        "--no-warnings".into(),
-        "--flat-playlist".into(),
-        "--playlist-start".into(),
-        start.to_string(),
-        "--playlist-end".into(),
-        end.to_string(),
-        "--no-video".into(),
-        "--skip-download".into(),
-        "--dump-single-json".into(),
-        "--".into(),
+    json_argv(
+        [
+            "--flat-playlist".into(),
+            "--playlist-start".into(),
+            start.to_string(),
+            "--playlist-end".into(),
+            end.to_string(),
+            "--no-video".into(),
+            "--skip-download".into(),
+            "--dump-single-json".into(),
+        ],
         format!("ytsearch{end}:{query}"),
-    ]
+    )
 }
 
 /// How many playlist entries a paste loads. Keeps a long playlist inside the
@@ -504,20 +464,17 @@ pub const PLAYLIST_TRACK_LIMIT: usize = 200;
 
 /// Playlist argv. `--flat-playlist`, **not** `--no-playlist`. No shell.
 pub fn ytdlp_playlist_args(url: &str) -> Vec<String> {
-    vec![
-        "--no-config".into(),
-        "--no-cache-dir".into(),
-        "--no-cookies".into(),
-        "--no-warnings".into(),
-        "--flat-playlist".into(),
-        "--playlist-end".into(),
-        PLAYLIST_TRACK_LIMIT.to_string(),
-        "--no-video".into(),
-        "--skip-download".into(),
-        "--dump-single-json".into(),
-        "--".into(),
+    json_argv(
+        [
+            "--flat-playlist".into(),
+            "--playlist-end".into(),
+            PLAYLIST_TRACK_LIMIT.to_string(),
+            "--no-video".into(),
+            "--skip-download".into(),
+            "--dump-single-json".into(),
+        ],
         url.into(),
-    ]
+    )
 }
 
 /// Parse `yt-dlp -J` `_type=playlist` `entries` → `Track`s. No DRM. no shell.

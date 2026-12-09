@@ -1,14 +1,21 @@
-#[cfg(test)]
-mod tests {
-    use crate::core::state::AppState;
+use termplay::core::event::AppEvent;
+use termplay::core::player::{PlayerError, PlayerEvent};
+use termplay::core::state::AppState;
+use termplay::core::update::update;
 
-    #[test]
-    fn error_history_is_empty_and_session_local_by_default() {
-        let mut state = AppState::new_mock();
-        assert!(state.errors.is_empty());
-        state.push_error("test error");
-        assert_eq!(state.errors.len(), 1);
-        state.errors.clear();
-        assert!(state.errors.is_empty());
-    }
+#[test]
+fn playback_failure_lands_in_the_session_history() {
+    let mut state = AppState::new_mock();
+    update(
+        &mut state,
+        AppEvent::Playback(PlayerEvent::Error(PlayerError::LoadFailed(
+            "no audio".into(),
+        ))),
+    );
+    assert_eq!(state.errors.len(), 1);
+    assert_eq!(
+        state.errors[0].message,
+        "playback error: load failed: no audio"
+    );
+    assert!(AppState::new_mock().errors.is_empty());
 }

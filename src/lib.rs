@@ -1,10 +1,7 @@
-//! termPlay library. Single-crate modular monolith.
-//! `core` is pure; adapters (`ui`, `input`, `player`, `visualization`) sit at
-//! the edges; `app` wires the event loop. No unsafe.
-
-#![forbid(unsafe_code)]
-
 pub mod app;
+pub mod app_playback;
+pub mod app_search;
+pub mod app_spectrum;
 pub mod config;
 pub mod core;
 pub mod input;

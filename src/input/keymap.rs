@@ -13,7 +13,9 @@ pub struct Keymap {
 }
 
 impl Keymap {
-    pub fn new(keys: KeysConfig) -> Self { Self { keys } }
+    pub fn new(keys: KeysConfig) -> Self {
+        Self { keys }
+    }
 
     pub fn map_key(&self, key: KeyInput, mode: UiMode) -> Command {
         if key.modifiers.ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
@@ -38,20 +40,48 @@ impl Keymap {
         }
 
         let k = &self.keys;
-        if key_matches(&k.quit, key.code) { return Command::Quit; }
-        if key_matches(&k.search, key.code) { return Command::Search; }
-        if key_matches(&k.help, key.code) { return Command::Help; }
-        if key_matches(&k.next, key.code) { return Command::Next; }
-        if key_matches(&k.previous, key.code) { return Command::Previous; }
-        if key_matches(&k.toggle_pause, key.code) { return Command::TogglePause; }
-        if key_matches(&k.volume_up, key.code) { return Command::VolumeUp; }
-        if key_matches(&k.volume_down, key.code) { return Command::VolumeDown; }
-        if key_matches(&k.theme, key.code) { return Command::CycleTheme; }
-        if key_matches(&k.select, key.code) { return Command::Select; }
-        if key_matches(&k.up, key.code) || matches!(key.code, KeyCode::Up) { return Command::Up; }
-        if key_matches(&k.down, key.code) || matches!(key.code, KeyCode::Down) { return Command::Down; }
-        if key_matches(&k.left, key.code) || matches!(key.code, KeyCode::Left) { return Command::Left; }
-        if key_matches(&k.right, key.code) || matches!(key.code, KeyCode::Right) { return Command::Right; }
+        if key_matches(&k.quit, key.code) {
+            return Command::Quit;
+        }
+        if key_matches(&k.search, key.code) {
+            return Command::Search;
+        }
+        if key_matches(&k.help, key.code) {
+            return Command::Help;
+        }
+        if key_matches(&k.next, key.code) {
+            return Command::Next;
+        }
+        if key_matches(&k.previous, key.code) {
+            return Command::Previous;
+        }
+        if key_matches(&k.toggle_pause, key.code) {
+            return Command::TogglePause;
+        }
+        if key_matches(&k.volume_up, key.code) {
+            return Command::VolumeUp;
+        }
+        if key_matches(&k.volume_down, key.code) {
+            return Command::VolumeDown;
+        }
+        if key_matches(&k.theme, key.code) {
+            return Command::CycleTheme;
+        }
+        if key_matches(&k.select, key.code) {
+            return Command::Select;
+        }
+        if key_matches(&k.up, key.code) || matches!(key.code, KeyCode::Up) {
+            return Command::Up;
+        }
+        if key_matches(&k.down, key.code) || matches!(key.code, KeyCode::Down) {
+            return Command::Down;
+        }
+        if key_matches(&k.left, key.code) || matches!(key.code, KeyCode::Left) {
+            return Command::Left;
+        }
+        if key_matches(&k.right, key.code) || matches!(key.code, KeyCode::Right) {
+            return Command::Right;
+        }
 
         match key.code {
             KeyCode::Enter => Command::Select,
@@ -105,53 +135,101 @@ impl Keymap {
     }
 }
 
-impl Default for Keymap { fn default() -> Self { Self::new(KeysConfig::default()) } }
+impl Default for Keymap {
+    fn default() -> Self {
+        Self::new(KeysConfig::default())
+    }
+}
 
 fn key_matches(name: &str, code: KeyCode) -> bool {
     let n = name.trim().to_lowercase();
-    if n.is_empty() { return false; }
+    if n.is_empty() {
+        return false;
+    }
     match n.as_str() {
         "space" | "spc" => matches!(code, KeyCode::Char(' ')),
         "enter" | "return" => matches!(code, KeyCode::Enter),
         "esc" | "escape" => matches!(code, KeyCode::Esc),
         "backspace" => matches!(code, KeyCode::Backspace),
         "tab" => matches!(code, KeyCode::Tab),
-        "up" => matches!(code, KeyCode::Up), "down" => matches!(code, KeyCode::Down),
-        "left" => matches!(code, KeyCode::Left), "right" => matches!(code, KeyCode::Right),
-        "home" => matches!(code, KeyCode::Home), "end" => matches!(code, KeyCode::End),
-        _ => { let mut chars = n.chars(); match (chars.next(), chars.next()) {
-            (Some(c), None) => matches!(code, KeyCode::Char(x) if x == c || x == c.to_ascii_uppercase()),
-            _ => false,
-        }}
+        "up" => matches!(code, KeyCode::Up),
+        "down" => matches!(code, KeyCode::Down),
+        "left" => matches!(code, KeyCode::Left),
+        "right" => matches!(code, KeyCode::Right),
+        "home" => matches!(code, KeyCode::Home),
+        "end" => matches!(code, KeyCode::End),
+        _ => {
+            let mut chars = n.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => {
+                    matches!(code, KeyCode::Char(x) if x == c || x == c.to_ascii_uppercase())
+                }
+                _ => false,
+            }
+        }
     }
 }
 
-pub fn map_key(key: KeyInput, mode: UiMode) -> Command { Keymap::default().map_key(key, mode) }
+pub fn map_key(key: KeyInput, mode: UiMode) -> Command {
+    Keymap::default().map_key(key, mode)
+}
 
 pub const DEFAULT_KEYS: &[(&str, &str)] = &[
-    ("/help", "command list"), ("j / ↓", "down"), ("k / ↑", "up"),
-    ("h / ←", "left panel"), ("l / →", "right panel"),
-    ("Tab / Shift+Tab", "next / previous panel"), ("Enter", "play — applies display video"),
-    ("Space", "pause/resume"), ("n", "next"), ("p", "previous"),
-    ("+ / -", "volume up/down"), ("/", "youtube search or playlist URL"),
-    ("e", "open session error list"), ("j / k", "navigate errors"), ("c", "clear errors"),
-    ("?", "help"), ("t", "cycle theme"), ("x", "check display video"),
-    ("q", "quit"), ("Ctrl-C", "quit"),
+    ("/help", "command list"),
+    ("j / ↓", "down"),
+    ("k / ↑", "up"),
+    ("h / ←", "left panel"),
+    ("l / →", "right panel"),
+    ("Tab / Shift+Tab", "next / previous panel"),
+    ("Enter", "play — applies display video"),
+    ("Space", "pause/resume"),
+    ("n", "next"),
+    ("p", "previous"),
+    ("+ / -", "volume up/down"),
+    ("/", "youtube search or playlist URL"),
+    ("e", "open session error list"),
+    ("j / k", "navigate errors"),
+    ("c", "clear errors"),
+    ("?", "help"),
+    ("t", "cycle theme"),
+    ("x", "check display video"),
+    ("q", "quit"),
+    ("Ctrl-C", "quit"),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::event::Modifiers;
-    fn key(code: KeyCode) -> KeyInput { KeyInput { code, modifiers: Modifiers::default() } }
+    fn key(code: KeyCode) -> KeyInput {
+        KeyInput {
+            code,
+            modifiers: Modifiers::default(),
+        }
+    }
 
     #[test]
     fn errors_mode_maps_navigation_and_close() {
         let km = Keymap::default();
-        assert_eq!(km.map_key(key(KeyCode::Char('e')), UiMode::Normal), Command::ShowErrors);
-        assert_eq!(km.map_key(key(KeyCode::Char('j')), UiMode::Errors), Command::ErrorDown);
-        assert_eq!(km.map_key(key(KeyCode::Char('k')), UiMode::Errors), Command::ErrorUp);
-        assert_eq!(km.map_key(key(KeyCode::Char('c')), UiMode::Errors), Command::ClearErrors);
-        assert_eq!(km.map_key(key(KeyCode::Esc), UiMode::Errors), Command::CloseErrors);
+        assert_eq!(
+            km.map_key(key(KeyCode::Char('e')), UiMode::Normal),
+            Command::ShowErrors
+        );
+        assert_eq!(
+            km.map_key(key(KeyCode::Char('j')), UiMode::Errors),
+            Command::ErrorDown
+        );
+        assert_eq!(
+            km.map_key(key(KeyCode::Char('k')), UiMode::Errors),
+            Command::ErrorUp
+        );
+        assert_eq!(
+            km.map_key(key(KeyCode::Char('c')), UiMode::Errors),
+            Command::ClearErrors
+        );
+        assert_eq!(
+            km.map_key(key(KeyCode::Esc), UiMode::Errors),
+            Command::CloseErrors
+        );
     }
 }

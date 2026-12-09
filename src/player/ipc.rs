@@ -201,7 +201,10 @@ fn connect_stream(path: &str) -> std::io::Result<IpcStream> {
 
 #[cfg(windows)]
 fn connect_stream(path: &str) -> std::io::Result<IpcStream> {
-    let write = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let write = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
     let read = write.try_clone()?;
     let (tx, incoming) = mpsc::channel();
     std::thread::Builder::new()

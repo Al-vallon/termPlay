@@ -11,7 +11,11 @@ pub struct Queue {
 
 impl Queue {
     pub fn new(entries: Vec<QueueEntry>) -> Self {
-        Self { entries, selected: 0, current: None }
+        Self {
+            entries,
+            selected: 0,
+            current: None,
+        }
     }
 
     pub fn from_tracks(tracks: &[Track], id_prefix: &str) -> Self {
@@ -27,8 +31,11 @@ impl Queue {
     }
 
     pub fn append_tracks(&mut self, tracks: Vec<Track>, id_prefix: &str) -> Vec<Track> {
-        let mut seen: std::collections::HashSet<TrackId> =
-            self.entries.iter().map(|entry| entry.track.id.clone()).collect();
+        let mut seen: std::collections::HashSet<TrackId> = self
+            .entries
+            .iter()
+            .map(|entry| entry.track.id.clone())
+            .collect();
         let mut appended = Vec::new();
 
         for track in tracks {
@@ -45,12 +52,22 @@ impl Queue {
         appended
     }
 
-    pub fn len(&self) -> usize { self.entries.len() }
-    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
-    pub fn selected_entry(&self) -> Option<&QueueEntry> { self.entries.get(self.selected) }
-    pub fn current_entry(&self) -> Option<&QueueEntry> { self.current.and_then(|i| self.entries.get(i)) }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    pub fn selected_entry(&self) -> Option<&QueueEntry> {
+        self.entries.get(self.selected)
+    }
+    pub fn current_entry(&self) -> Option<&QueueEntry> {
+        self.current.and_then(|i| self.entries.get(i))
+    }
 
-    pub fn select_up(&mut self) { self.selected = self.selected.saturating_sub(1); }
+    pub fn select_up(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
 
     pub fn select_down(&mut self) {
         if !self.entries.is_empty() && self.selected + 1 < self.entries.len() {
@@ -59,7 +76,9 @@ impl Queue {
     }
 
     pub fn select(&mut self, index: usize) {
-        if index < self.entries.len() { self.selected = index; }
+        if index < self.entries.len() {
+            self.selected = index;
+        }
     }
 
     pub fn select_current_from_selected(&mut self) -> Option<QueueEntryId> {
@@ -68,21 +87,38 @@ impl Queue {
             return None;
         }
         self.current = Some(self.selected);
-        self.entries.get(self.selected).map(|entry| entry.id.clone())
+        self.entries
+            .get(self.selected)
+            .map(|entry| entry.id.clone())
     }
 
     pub fn next(&mut self) -> Option<QueueEntryId> {
-        if self.entries.is_empty() { self.current = None; return None; }
-        let next = match self.current { Some(index) => index + 1, None => 0 };
-        if next >= self.entries.len() { self.current = None; return None; }
+        if self.entries.is_empty() {
+            self.current = None;
+            return None;
+        }
+        let next = match self.current {
+            Some(index) => index + 1,
+            None => 0,
+        };
+        if next >= self.entries.len() {
+            self.current = None;
+            return None;
+        }
         self.current = Some(next);
         self.selected = next;
         self.entries.get(next).map(|entry| entry.id.clone())
     }
 
     pub fn previous(&mut self) -> Option<QueueEntryId> {
-        if self.entries.is_empty() { self.current = None; return None; }
-        let previous = match self.current { Some(0) | None => 0, Some(index) => index - 1 };
+        if self.entries.is_empty() {
+            self.current = None;
+            return None;
+        }
+        let previous = match self.current {
+            Some(0) | None => 0,
+            Some(index) => index - 1,
+        };
         self.current = Some(previous);
         self.selected = previous;
         self.entries.get(previous).map(|entry| entry.id.clone())
@@ -96,10 +132,24 @@ mod tests {
     use std::time::Duration;
 
     fn entry(id: &str) -> QueueEntry {
-        QueueEntry { id: QueueEntryId(id.into()), track: Track { id: TrackId(id.into()), title: id.into(), artists: vec![], album: None, duration: Some(Duration::from_secs(60)), source: Source::Mock, kind: TrackKind::Audio, provider: ProviderData::Mock } }
+        QueueEntry {
+            id: QueueEntryId(id.into()),
+            track: Track {
+                id: TrackId(id.into()),
+                title: id.into(),
+                artists: vec![],
+                album: None,
+                duration: Some(Duration::from_secs(60)),
+                source: Source::Mock,
+                kind: TrackKind::Audio,
+                provider: ProviderData::Mock,
+            },
+        }
     }
 
-    fn queue() -> Queue { Queue::new(vec![entry("a"), entry("b"), entry("c")]) }
+    fn queue() -> Queue {
+        Queue::new(vec![entry("a"), entry("b"), entry("c")])
+    }
 
     #[test]
     fn append_tracks_skips_duplicates_and_preserves_selection() {

@@ -1,5 +1,7 @@
 pub mod app;
+pub mod app_playback;
 pub mod app_search;
+pub mod app_spectrum;
 pub mod config;
 pub mod core;
 pub mod input;

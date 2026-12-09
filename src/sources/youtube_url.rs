@@ -67,7 +67,9 @@ mod tests {
         assert!(is_unresolved_youtube("https://www.youtube.com/watch?v=abc"));
         assert!(is_unresolved_youtube("https://youtu.be/abc"));
         assert!(is_unresolved_youtube("ytsearch5:miles davis"));
-        assert!(!is_unresolved_youtube("https://rr3---sn.googlevideo.com/videoplayback?id=1"));
+        assert!(!is_unresolved_youtube(
+            "https://rr3---sn.googlevideo.com/videoplayback?id=1"
+        ));
         assert!(!is_unresolved_youtube("/music/track.flac"));
     }
 }

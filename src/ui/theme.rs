@@ -37,8 +37,14 @@ impl Theme {
     }
 
     fn resolve_with_colors(kind: ThemeKind, env: &ThemeEnv, custom: Option<&ThemeColorsConfig>) -> Self {
-        let effective = match kind { ThemeKind::Adaptive => if env.prefers_light() { ThemeKind::Light } else { ThemeKind::Dark }, ThemeKind::Custom => ThemeKind::Dark, other => other };
-        let mut t = if effective == ThemeKind::Light { light() } else { dark() };
+        let effective = match kind { 
+            ThemeKind::Adaptive => if env.prefers_light() { ThemeKind::Light } else { ThemeKind::Dark }, ThemeKind::Custom => ThemeKind::Dark, other => other };
+        let mut t = match effective {
+            ThemeKind::Light => light(),
+            ThemeKind::Hacker => hacker(),
+            ThemeKind::Synthwave => synthwave(),
+            _ => dark(),
+        };
         if kind == ThemeKind::Custom { apply_custom_colors(&mut t, custom); }
         t.kind = kind;
         if env.no_color || env.term_dumb { t = no_color(t); } else if !env.truecolor { t = downgrade(t); }
@@ -122,6 +128,50 @@ fn downgrade(mut t: Theme) -> Theme {
     t
 }
 
+fn hacker() -> Theme {
+    Theme {
+        kind: ThemeKind::Hacker,
+        bg: Color::Rgb(0x04,0x0a,0x06),
+        fg: Color::Rgb(0x5c,0xff,0x8a),
+        accent: Color::Rgb(0x00,0xff,0x41),
+        dim: Color::Rgb(0x2f,0x8f,0x4f),
+        border: Color::Rgb(0x14,0x4d,0x2a),
+        border_focus: Color::Rgb(0x00,0xff,0x41),
+        selected_bg: Color::Rgb(0x0b,0x2e,0x1a),
+        selected_fg: Color::Rgb(0xb8,0xff,0xd0),
+        bar: Color::Rgb(0x00,0xe0,0x5a),
+        bar_simulated: Color::Rgb(0x00,0xb8,0xa0),
+        violet: Color::Rgb(0xb0,0x8c,0xff),
+        cyan: Color::Rgb(0x00,0xe5,0xd0),
+        ok: Color::Rgb(0x39,0xff,0x14),
+        warn: Color::Rgb(0xff,0xd3,0x3d),
+        error: Color::Rgb(0xff,0x3b,0x4f),
+        no_color: false, unicode: true,
+    }
+}
+
+fn synthwave() -> Theme {
+    Theme {
+        kind: ThemeKind::Synthwave,
+        bg: Color::Rgb(0x1a,0x0f,0x2e),
+        fg: Color::Rgb(0xf5,0xe9,0xff),
+        accent: Color::Rgb(0xff,0x2e,0x97),
+        dim: Color::Rgb(0x9a,0x8c,0xc4),
+        border: Color::Rgb(0x4a,0x2a,0x7a),
+        border_focus: Color::Rgb(0x36,0xf9,0xf6),
+        selected_bg: Color::Rgb(0x3a,0x1f,0x6b),
+        selected_fg: Color::Rgb(0xff,0xff,0xff),
+        bar: Color::Rgb(0x36,0xf9,0xf6),
+        bar_simulated: Color::Rgb(0xb9,0x67,0xff),
+        violet: Color::Rgb(0xb9,0x67,0xff),
+        cyan: Color::Rgb(0x36,0xf9,0xf6),
+        ok: Color::Rgb(0x72,0xf1,0xb8),
+        warn: Color::Rgb(0xfe,0xde,0x5d),
+        error: Color::Rgb(0xfe,0x44,0x50),
+        no_color: false, unicode: true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,4 +181,9 @@ mod tests {
     #[test] fn custom_role_overrides_work_and_other_roles_keep_defaults() { let colors=ThemeColorsConfig { background:Some("#101820".into()), accent:Some("#F2AA4C".into()), ..Default::default() }; let t=Theme::resolve_with_colors(ThemeKind::Custom,&env(),Some(&colors)); assert_eq!(t.bg,Color::Rgb(16,24,32)); assert_eq!(t.accent,Color::Rgb(242,170,76)); assert_eq!(t.fg,dark().fg); }
     #[test] fn no_color_forces_reset() { let mut e=env(); e.no_color=true; let t=Theme::resolve(ThemeKind::Dark,&e); assert!(t.no_color); assert_eq!(t.fg,Color::Reset); assert_eq!(t.bar,Color::Reset); }
     #[test] fn term_dumb_forces_no_color_and_no_unicode() { let mut e=env(); e.term_dumb=true; e.unicode=false; let t=Theme::resolve(ThemeKind::Dark,&e); assert!(t.no_color); assert!(!t.unicode); }
+    #[test] fn hacker_synthwave_resolve() {
+        let e = env();
+        assert_eq!(Theme::resolve(ThemeKind::Hacker,&e).accent, hacker().accent);
+        assert_eq!(Theme::resolve(ThemeKind::Synthwave,&e).accent, synthwave().accent);
+    }
 }

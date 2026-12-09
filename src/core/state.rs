@@ -10,9 +10,9 @@ use crate::core::spectrum::SpectrumFrame;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeKind { Dark, Light, Adaptive, Custom, Hacker, Synthwave }
 impl ThemeKind {
-    pub fn cycle(self) -> Self { match self { Self::Dark => Self::Light, Self::Light => Self::Adaptive, Self::Adaptive => Self::Custom, Self::Custom => Self::Dark } }
-    pub fn label(self) -> &'static str { match self { Self::Dark => "dark", Self::Light => "light", Self::Adaptive => "adaptive", Self::Custom => "custom" } }
-    pub fn parse(s: &str) -> Option<Self> { match s.trim().to_lowercase().as_str() { "dark" => Some(Self::Dark), "light" => Some(Self::Light), "adaptive" => Some(Self::Adaptive), "custom" => Some(Self::Custom), _ => None } }
+    pub fn cycle(self) -> Self { match self { Self::Dark => Self::Light, Self::Light => Self::Adaptive, Self::Adaptive => Self::Custom, Self::Custom => Self::Hacker, Self::Hacker => Self::Synthwave, Self::Synthwave => Self::Dark } }
+    pub fn label(self) -> &'static str { match self { Self::Dark => "dark", Self::Light => "light", Self::Adaptive => "adaptive", Self::Custom => "custom", Self::Hacker => "hacker", Self::Synthwave => "synthwave" } }
+    pub fn parse(s: &str) -> Option<Self> { match s.trim().to_lowercase().as_str() { "dark" => Some(Self::Dark), "light" => Some(Self::Light), "adaptive" => Some(Self::Adaptive), "custom" => Some(Self::Custom), "hacker" => Some(Self::Hacker), "synthwave" => Some(Self::Synthwave), _ => None } }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

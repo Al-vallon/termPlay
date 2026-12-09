@@ -8,7 +8,7 @@ use crate::core::queue::Queue;
 use crate::core::spectrum::SpectrumFrame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemeKind { Dark, Light, Adaptive, Custom }
+pub enum ThemeKind { Dark, Light, Adaptive, Custom, Hacker, Synthwave }
 impl ThemeKind {
     pub fn cycle(self) -> Self { match self { Self::Dark => Self::Light, Self::Light => Self::Adaptive, Self::Adaptive => Self::Custom, Self::Custom => Self::Dark } }
     pub fn label(self) -> &'static str { match self { Self::Dark => "dark", Self::Light => "light", Self::Adaptive => "adaptive", Self::Custom => "custom" } }

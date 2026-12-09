@@ -1,16 +1,8 @@
 //! Event separation.
-//!
-//! `InputEvent` (raw) → [`Command`] (intent) → [`AppEvent`] (to reducer) →
-//! `update` → [`PlayerCommand`] (effects out). [`PlayerEvent`] (playback back in)
-//! is a distinct channel. `Tick`/`Resize` are just app events. Rendering is
-//! separate and pure.
 
+pub use crate::core::player::PlayerCommand;
 use crate::core::player::PlayerEvent;
 
-// Re-export player-command boundary type at event layer for convenience.
-pub use crate::core::player::PlayerCommand;
-
-/// Raw terminal input, before mapping to intent. (Crossterm-independent.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputEvent {
     Key(KeyInput),
@@ -50,8 +42,6 @@ pub struct Modifiers {
     pub shift: bool,
 }
 
-/// User intent. `update` matches on this; keys are mapped in `input`, never
-/// hardcoded in the reducer. Configurable keymaps later target this enum.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     None,
@@ -73,14 +63,16 @@ pub enum Command {
     SearchCancel,
     Help,
     CycleTheme,
-    // horizontal focus helpers
     FocusLeft,
     FocusRight,
-    /// Check or uncheck "display video". Enter applies it to the selected track.
     ToggleDisplayVideo,
+    ShowErrors,
+    CloseErrors,
+    ErrorUp,
+    ErrorDown,
+    ClearErrors,
 }
 
-/// Events delivered to the pure reducer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppEvent {
     Input(Command),
@@ -90,13 +82,10 @@ pub enum AppEvent {
     Quit,
 }
 
-/// Effects emitted by `update`, applied by `app` to the player. Keeps `update`
-/// free of I/O. (No shared mutable state.)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Effects {
     pub player: Vec<PlayerCommand>,
 }
-
 impl Effects {
     pub fn none() -> Self {
         Self { player: Vec::new() }

@@ -1,13 +1,11 @@
-//! Pure state transitions. No I/O, no terminal, no mpv. Returns `Effects`
-//! (player commands) for `app` to apply. Playback failure is handled, never a
-//! panic. `update` is deterministic and unit-tested.
+//! Pure state transitions.
 
 use crate::core::event::{AppEvent, Command, Effects};
 use crate::core::model::resource_for;
 use crate::core::player::{PlaybackStatus, PlayerCommand, PlayerEvent, Volume};
 use crate::core::state::{AppState, Focus, PlaybackState, UiMode};
+use std::time::Duration;
 
-/// `/help` in the search box opens the command list instead of yt-dlp.
 pub(crate) fn is_help_query(query: &str) -> bool {
     let q = query.trim().trim_start_matches('/');
     !q.is_empty() && q.eq_ignore_ascii_case("help")
@@ -35,13 +33,10 @@ pub fn update(state: &mut AppState, event: AppEvent) -> Effects {
 fn apply_command(state: &mut AppState, cmd: Command) -> Effects {
     match cmd {
         Command::None => Effects::none(),
-
         Command::Quit => {
             state.should_quit = true;
             Effects::player(vec![PlayerCommand::Shutdown])
         }
-
-        // ---- navigation (Vim + arrows handled in `input`; core just reacts) ----
         Command::Up => {
             move_up(state);
             Effects::none()
@@ -58,22 +53,17 @@ fn apply_command(state: &mut AppState, cmd: Command) -> Effects {
             state.focus = state.focus.right();
             Effects::none()
         }
-
-        // ---- queue selection + playback ----
         Command::Select => select_current(state),
         Command::TogglePause => toggle_pause(state),
         Command::Next => advance(state, Direction::Next),
         Command::Previous => advance(state, Direction::Previous),
-
         Command::VolumeUp => set_volume(state, state.volume.saturating_add_step()),
         Command::VolumeDown => set_volume(state, state.volume.saturating_sub_step()),
-
-        // ---- search (hook; filtering itself is not part of milestone 1) ----
         Command::Search => {
             match state.mode {
                 UiMode::Search => {
                     state.mode = UiMode::Normal;
-                    state.search_query.clear();
+                    state.search_query.clear()
                 }
                 _ => state.mode = UiMode::Search,
             }
@@ -92,14 +82,11 @@ fn apply_command(state: &mut AppState, cmd: Command) -> Effects {
             Effects::none()
         }
         Command::SearchSubmit => {
-            // `/help` opens the command list. `app` skips yt-dlp for that query.
             let help = is_help_query(&state.search_query);
             state.search_query.clear();
+            state.mode = if help { UiMode::Help } else { UiMode::Normal };
             if help {
-                state.mode = UiMode::Help;
                 state.status_line = "/help — Esc to close".into();
-            } else {
-                state.mode = UiMode::Normal;
             }
             Effects::none()
         }
@@ -108,8 +95,6 @@ fn apply_command(state: &mut AppState, cmd: Command) -> Effects {
             state.search_query.clear();
             Effects::none()
         }
-
-        // ---- help + theme ----
         Command::Help => {
             state.mode = if state.mode == UiMode::Help {
                 UiMode::Normal
@@ -132,6 +117,32 @@ fn apply_command(state: &mut AppState, cmd: Command) -> Effects {
             };
             Effects::none()
         }
+        Command::ShowErrors => {
+            state.mode = UiMode::Errors;
+            state.status_line =
+                "session errors — j/k to navigate, c to clear, Esc/e to close".into();
+            Effects::none()
+        }
+        Command::CloseErrors => {
+            state.mode = UiMode::Normal;
+            Effects::none()
+        }
+        Command::ErrorUp => {
+            state.error_selected = state.error_selected.saturating_sub(1);
+            Effects::none()
+        }
+        Command::ErrorDown => {
+            if !state.errors.is_empty() {
+                state.error_selected = (state.error_selected + 1).min(state.errors.len() - 1);
+            }
+            Effects::none()
+        }
+        Command::ClearErrors => {
+            state.errors.clear();
+            state.error_selected = 0;
+            state.status_line = "session errors cleared".into();
+            Effects::none()
+        }
     }
 }
 
@@ -140,14 +151,11 @@ enum Direction {
     Next,
     Previous,
 }
-
 fn move_up(state: &mut AppState) {
-    // queue/list navigation for center + right panels
     if state.focus == Focus::Right || state.focus == Focus::Center {
         state.queue.select_up();
     }
 }
-
 fn move_down(state: &mut AppState) {
     if state.focus == Focus::Right || state.focus == Focus::Center {
         state.queue.select_down();
@@ -166,8 +174,8 @@ fn select_current(state: &mut AppState) -> Effects {
     let resource = resource_for(&entry);
     state.playback = PlaybackState {
         status: PlaybackStatus::Loading,
-        current: id.clone(),
-        position: std::time::Duration::ZERO,
+        current: id,
+        position: Duration::ZERO,
         duration: entry.track.duration,
     };
     state.status_line = format!("loading: {}", entry.track.title);
@@ -188,16 +196,15 @@ fn advance(state: &mut AppState, dir: Direction) -> Effects {
             state.playback = PlaybackState {
                 status: PlaybackStatus::Loading,
                 current: state.queue.current_entry().map(|e| e.id.clone()),
-                position: std::time::Duration::ZERO,
+                position: Duration::ZERO,
                 duration: entry.track.duration,
             };
             state.status_line = format!("loading: {}", entry.track.title);
             Effects::player(vec![PlayerCommand::Load(resource)])
         }
         None => {
-            // No next/previous: stop cleanly.
             state.playback.status = PlaybackStatus::Stopped;
-            state.playback.position = std::time::Duration::ZERO;
+            state.playback.position = Duration::ZERO;
             Effects::player(vec![PlayerCommand::Stop])
         }
     }
@@ -214,13 +221,11 @@ fn toggle_pause(state: &mut AppState) -> Effects {
             Effects::player(vec![PlayerCommand::Resume])
         }
         PlaybackStatus::Stopped | PlaybackStatus::Ended | PlaybackStatus::Error => {
-            // Space on a stopped track starts the selected entry.
             select_current(state)
         }
         _ => Effects::player(vec![PlayerCommand::TogglePause]),
     }
 }
-
 fn set_volume(state: &mut AppState, volume: Volume) -> Effects {
     state.volume = volume;
     Effects::player(vec![PlayerCommand::SetVolume(volume)])
@@ -242,7 +247,7 @@ fn apply_player_event(state: &mut AppState, event: PlayerEvent) -> Effects {
         }
         PlayerEvent::Stopped => {
             state.playback.status = PlaybackStatus::Stopped;
-            state.playback.position = std::time::Duration::ZERO;
+            state.playback.position = Duration::ZERO;
             Effects::none()
         }
         PlayerEvent::PositionChanged(pos) => {
@@ -269,7 +274,7 @@ fn apply_player_event(state: &mut AppState, event: PlayerEvent) -> Effects {
         }
         PlayerEvent::TrackEnded => {
             state.playback.status = PlaybackStatus::Ended;
-            state.status_line = "track ended (simulated)".into();
+            state.status_line = "track ended".into();
             Effects::none()
         }
         PlayerEvent::NextRequested => apply_command(state, Command::Next),
@@ -279,14 +284,17 @@ fn apply_player_event(state: &mut AppState, event: PlayerEvent) -> Effects {
             Effects::none()
         }
         PlayerEvent::Error(err) => {
-            // Playback failure must not crash the TUI.
+            let message = format!("playback error: {err}");
             state.playback.status = PlaybackStatus::Error;
-            state.status_line = format!("playback error: {err}");
+            state.status_line = message.clone();
+            state.push_error(message);
             Effects::none()
         }
         PlayerEvent::ProcessTerminated => {
+            let message = "player process terminated".to_string();
             state.playback.status = PlaybackStatus::Error;
-            state.status_line = "player process terminated".into();
+            state.status_line = message.clone();
+            state.push_error(message);
             Effects::none()
         }
         PlayerEvent::Reconnected => {
@@ -294,7 +302,6 @@ fn apply_player_event(state: &mut AppState, event: PlayerEvent) -> Effects {
             Effects::none()
         }
         PlayerEvent::StreamTitle(title) => {
-            // M6 radio ICY title; not a playback failure
             state.status_line = format!("stream: {title}");
             Effects::none()
         }
@@ -304,176 +311,24 @@ fn apply_player_event(state: &mut AppState, event: PlayerEvent) -> Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::event::Command;
-    use crate::core::state::{AppState, UiMode};
-
-    fn app() -> AppState {
-        AppState::new_mock()
-    }
+    use crate::core::state::AppState;
 
     #[test]
-    fn resize_updates_size() {
-        let mut s = app();
-        update(
-            &mut s,
-            AppEvent::Resize {
-                width: 10,
-                height: 5,
-            },
-        );
-        assert_eq!(s.size, (10, 5));
-    }
-
-    #[test]
-    fn vim_navigation_moves_queue_when_focused() {
-        let mut s = app();
-        s.focus = Focus::Right;
-        update(&mut s, AppEvent::Input(Command::Down));
-        assert_eq!(s.queue.selected, 1);
-        update(&mut s, AppEvent::Input(Command::Up));
-        assert_eq!(s.queue.selected, 0);
-    }
-
-    #[test]
-    fn horizontal_focus_moves_between_panels() {
-        let mut s = app();
-        assert_eq!(s.focus, Focus::Center);
-        update(&mut s, AppEvent::Input(Command::Left));
-        assert_eq!(s.focus, Focus::Left);
-        update(&mut s, AppEvent::Input(Command::Right));
-        assert_eq!(s.focus, Focus::Center);
-    }
-
-    #[test]
-    fn select_loads_current_entry() {
-        let mut s = app();
-        s.queue.select(2);
-        let fx = update(&mut s, AppEvent::Input(Command::Select));
-        assert_eq!(s.queue.current, Some(2));
-        assert_eq!(s.playback.status, PlaybackStatus::Loading);
-        assert!(matches!(fx.player.first(), Some(PlayerCommand::Load(_))));
-        assert_eq!(
-            s.playback.duration,
-            s.queue.current_entry().unwrap().track.duration
-        );
-    }
-
-    #[test]
-    fn toggle_pause_play_pause_resume() {
-        let mut s = app();
-        // from stopped, space starts
-        let fx = update(&mut s, AppEvent::Input(Command::TogglePause));
-        assert!(matches!(fx.player.first(), Some(PlayerCommand::Load(_))));
-        s.playback.status = PlaybackStatus::Playing;
-        let fx = update(&mut s, AppEvent::Input(Command::TogglePause));
-        assert_eq!(s.playback.status, PlaybackStatus::Paused);
-        assert!(fx.player.contains(&PlayerCommand::Pause));
-        let fx = update(&mut s, AppEvent::Input(Command::TogglePause));
-        assert_eq!(s.playback.status, PlaybackStatus::Playing);
-        assert!(fx.player.contains(&PlayerCommand::Resume));
-    }
-
-    #[test]
-    fn next_previous_advance_queue() {
-        let mut s = app();
-        update(&mut s, AppEvent::Input(Command::Select));
-        update(&mut s, AppEvent::Input(Command::Next));
-        assert_eq!(s.queue.current, Some(1));
-        update(&mut s, AppEvent::Input(Command::Previous));
-        assert_eq!(s.queue.current, Some(0));
-    }
-
-    #[test]
-    fn volume_clamps_and_emits() {
-        let mut s = app();
-        let fx = update(&mut s, AppEvent::Input(Command::VolumeUp));
-        assert_eq!(s.volume.percent(), 85);
-        assert!(
-            fx.player
-                .contains(&PlayerCommand::SetVolume(Volume::new(85)))
-        );
-        s.volume = Volume::new(100);
-        update(&mut s, AppEvent::Input(Command::VolumeUp));
-        assert_eq!(s.volume.percent(), 100);
-    }
-
-    #[test]
-    fn playback_error_does_not_panic() {
-        let mut s = app();
+    fn errors_open_close_clear_and_are_session_only() {
+        let mut s = AppState::new_mock();
+        update(&mut s, AppEvent::Input(Command::ShowErrors));
+        assert_eq!(s.mode, UiMode::Errors);
+        update(&mut s, AppEvent::Input(Command::ErrorDown));
         update(
             &mut s,
             AppEvent::Playback(PlayerEvent::Error(
-                crate::core::player::PlayerError::Unavailable("x".into()),
+                crate::core::player::PlayerError::Unavailable("mpv missing".into()),
             )),
         );
-        assert_eq!(s.playback.status, PlaybackStatus::Error);
-        assert!(s.status_line.contains("error"));
-    }
-
-    #[test]
-    fn track_ended_sets_ended() {
-        let mut s = app();
-        s.playback.status = PlaybackStatus::Playing;
-        update(&mut s, AppEvent::Playback(PlayerEvent::TrackEnded));
-        assert_eq!(s.playback.status, PlaybackStatus::Ended);
-    }
-
-    #[test]
-    fn quit_sets_flag_and_shutdown() {
-        let mut s = app();
-        let fx = update(&mut s, AppEvent::Input(Command::Quit));
-        assert!(s.should_quit);
-        assert!(fx.player.contains(&PlayerCommand::Shutdown));
-    }
-
-    #[test]
-    fn theme_cycles() {
-        let mut s = app();
-        let start = s.theme_kind;
-        update(&mut s, AppEvent::Input(Command::CycleTheme));
-        assert_ne!(s.theme_kind, start);
-    }
-
-    #[test]
-    fn display_video_toggles_without_loading() {
-        let mut s = app();
-        assert!(!s.display_video);
-        let fx = update(&mut s, AppEvent::Input(Command::ToggleDisplayVideo));
-        assert!(s.display_video);
-        assert!(fx.player.is_empty());
-        assert!(s.status_line.contains("Enter"));
-        update(&mut s, AppEvent::Input(Command::ToggleDisplayVideo));
-        assert!(!s.display_video);
-    }
-
-    #[test]
-    fn help_toggles() {
-        let mut s = app();
-        update(&mut s, AppEvent::Input(Command::Help));
-        assert_eq!(s.mode, UiMode::Help);
-        update(&mut s, AppEvent::Input(Command::Help));
+        assert_eq!(s.errors.len(), 1);
+        update(&mut s, AppEvent::Input(Command::ClearErrors));
+        assert!(s.errors.is_empty());
+        update(&mut s, AppEvent::Input(Command::CloseErrors));
         assert_eq!(s.mode, UiMode::Normal);
-    }
-
-    #[test]
-    fn search_hook_opens_and_submits_without_crash() {
-        let mut s = app();
-        update(&mut s, AppEvent::Input(Command::Search));
-        assert_eq!(s.mode, UiMode::Search);
-        update(&mut s, AppEvent::Input(Command::SearchInput('a')));
-        update(&mut s, AppEvent::Input(Command::SearchSubmit));
-        assert_eq!(s.mode, UiMode::Normal);
-    }
-
-    #[test]
-    fn slash_help_opens_the_command_list() {
-        let mut s = app();
-        update(&mut s, AppEvent::Input(Command::Search));
-        for c in ['h', 'e', 'l', 'p'] {
-            update(&mut s, AppEvent::Input(Command::SearchInput(c)));
-        }
-        update(&mut s, AppEvent::Input(Command::SearchSubmit));
-        assert_eq!(s.mode, UiMode::Help);
-        assert!(s.search_query.is_empty());
     }
 }

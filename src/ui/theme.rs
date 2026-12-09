@@ -1,23 +1,18 @@
-//! Centralized adaptive themes. Semantic roles → `ratatui` style.
-//! Kinds: `dark`, `light`, `adaptive` (+ future `custom`). Capability
-//! fallbacks: `NO_COLOR`, `TERM=dumb`, no truecolor, no Unicode.
-//! `core::ThemeKind` carries the choice; this module resolves it. No `ratatui`
-//! leaks back into `core`.
+//! Centralized semantic theme roles and terminal capability fallbacks.
 
-use ratatui::style::Color;
-
+use crate::config::{Config, ThemeColorsConfig};
 use crate::core::state::ThemeKind;
+use ratatui::style::Color;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
 pub struct ThemeEnv {
     pub no_color: bool,
     pub term_dumb: bool,
     pub truecolor: bool,
-    /// `COLORFGBG` value if present (e.g. "15;0", "0;15").
     pub colorfgbg: Option<String>,
     pub unicode: bool,
 }
-
 impl ThemeEnv {
     pub fn from_env() -> Self {
         let no_color = std::env::var_os("NO_COLOR").is_some();
@@ -44,18 +39,13 @@ impl ThemeEnv {
             unicode,
         }
     }
-
-    /// Adaptive background detection. Fallback: **dark**. No terminal query in
-    /// milestone 1 (no async); `COLORFGBG` heuristic only.
     pub fn prefers_light(&self) -> bool {
         if let Some(v) = &self.colorfgbg {
-            // format "fg;bg" or "fg;bg;cursor"; bg last numeric field
             if let Some(bg) = v
                 .split(';')
                 .filter_map(|p| p.parse::<u8>().ok())
                 .next_back()
             {
-                // 0-7 dark, 8-15 light (common convention); fallback dark
                 return bg >= 8;
             }
         }
@@ -84,9 +74,21 @@ pub struct Theme {
     pub no_color: bool,
     pub unicode: bool,
 }
-
 impl Theme {
     pub fn resolve(kind: ThemeKind, env: &ThemeEnv) -> Self {
+        let custom = if kind == ThemeKind::Custom {
+            Some(custom_colors())
+        } else {
+            None
+        };
+        Self::resolve_with_colors(kind, env, custom)
+    }
+
+    fn resolve_with_colors(
+        kind: ThemeKind,
+        env: &ThemeEnv,
+        custom: Option<&ThemeColorsConfig>,
+    ) -> Self {
         let effective = match kind {
             ThemeKind::Adaptive => {
                 if env.prefers_light() {
@@ -95,15 +97,19 @@ impl Theme {
                     ThemeKind::Dark
                 }
             }
+            ThemeKind::Custom => ThemeKind::Dark,
             other => other,
         };
-
         let mut t = match effective {
             ThemeKind::Light => light(),
+            ThemeKind::Hacker => hacker(),
+            ThemeKind::Synthwave => synthwave(),
             _ => dark(),
         };
+        if kind == ThemeKind::Custom {
+            apply_custom_colors(&mut t, custom);
+        }
         t.kind = kind;
-
         if env.no_color || env.term_dumb {
             t = no_color(t);
         } else if !env.truecolor {
@@ -114,81 +120,167 @@ impl Theme {
         t
     }
 
-    /// Render a (possibly colored) role; honors `no_color`.
     pub fn fg(&self, c: Color) -> Color {
         if self.no_color { Color::Reset } else { c }
     }
 }
 
+// Read once: theme rendering runs every frame, but the palette is fixed for the process.
+fn custom_colors() -> &'static ThemeColorsConfig {
+    static COLORS: OnceLock<ThemeColorsConfig> = OnceLock::new();
+    COLORS.get_or_init(|| {
+        Config::load()
+            .map(|config| config.theme.colors)
+            .unwrap_or_default()
+    })
+}
+fn role_color(value: &Option<String>) -> Option<Color> {
+    ThemeColorsConfig::rgb(value.as_deref()).map(|[r, g, b]| Color::Rgb(r, g, b))
+}
+fn apply_custom_colors(theme: &mut Theme, colors: Option<&ThemeColorsConfig>) {
+    let Some(c) = colors else { return };
+    macro_rules! assign {
+        ($field:ident, $source:ident) => {
+            if let Some(color) = role_color(&c.$source) {
+                theme.$field = color;
+            }
+        };
+    }
+    assign!(bg, background);
+    assign!(fg, foreground);
+    assign!(accent, accent);
+    assign!(dim, dim);
+    assign!(border, border);
+    assign!(border_focus, border_focus);
+    assign!(selected_bg, selected_bg);
+    assign!(selected_fg, selected_fg);
+    assign!(bar, bar);
+    assign!(bar_simulated, bar_simulated);
+    assign!(violet, violet);
+    assign!(cyan, cyan);
+    assign!(ok, ok);
+    assign!(warn, warn);
+    assign!(error, error);
+}
+
+fn rgb(hex: u32) -> Color {
+    Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+struct Palette {
+    bg: u32,
+    fg: u32,
+    accent: u32,
+    dim: u32,
+    border: u32,
+    border_focus: u32,
+    selected_bg: u32,
+    selected_fg: u32,
+    bar: u32,
+    bar_simulated: u32,
+    violet: u32,
+    cyan: u32,
+    ok: u32,
+    warn: u32,
+    error: u32,
+}
+
+fn palette(kind: ThemeKind, colors: Palette) -> Theme {
+    Theme {
+        kind,
+        bg: rgb(colors.bg),
+        fg: rgb(colors.fg),
+        accent: rgb(colors.accent),
+        dim: rgb(colors.dim),
+        border: rgb(colors.border),
+        border_focus: rgb(colors.border_focus),
+        selected_bg: rgb(colors.selected_bg),
+        selected_fg: rgb(colors.selected_fg),
+        bar: rgb(colors.bar),
+        bar_simulated: rgb(colors.bar_simulated),
+        violet: rgb(colors.violet),
+        cyan: rgb(colors.cyan),
+        ok: rgb(colors.ok),
+        warn: rgb(colors.warn),
+        error: rgb(colors.error),
+        no_color: false,
+        unicode: true,
+    }
+}
+
+fn map_roles(theme: &mut Theme, mut map: impl FnMut(Color) -> Color) {
+    for role in [
+        &mut theme.bg,
+        &mut theme.fg,
+        &mut theme.accent,
+        &mut theme.dim,
+        &mut theme.border,
+        &mut theme.border_focus,
+        &mut theme.selected_bg,
+        &mut theme.selected_fg,
+        &mut theme.bar,
+        &mut theme.bar_simulated,
+        &mut theme.violet,
+        &mut theme.cyan,
+        &mut theme.ok,
+        &mut theme.warn,
+        &mut theme.error,
+    ] {
+        *role = map(*role);
+    }
+}
+
 fn dark() -> Theme {
-    Theme {
-        kind: ThemeKind::Dark,
-        bg: Color::Rgb(0x12, 0x0e, 0x1c),
-        fg: Color::Rgb(0xf4, 0xee, 0xff),
-        accent: Color::Rgb(0xc0, 0x84, 0xfc),
-        dim: Color::Rgb(0x9b, 0x93, 0xb8),
-        border: Color::Rgb(0x4c, 0x3d, 0x72),
-        border_focus: Color::Rgb(0x2d, 0xd4, 0xbf),
-        selected_bg: Color::Rgb(0x2e, 0x1f, 0x4d),
-        selected_fg: Color::Rgb(0xf8, 0xf5, 0xff),
-        bar: Color::Rgb(0x22, 0xd3, 0xee),
-        bar_simulated: Color::Rgb(0xa7, 0x8b, 0xfa),
-        violet: Color::Rgb(0xc0, 0x84, 0xfc),
-        cyan: Color::Rgb(0x2d, 0xd4, 0xbf),
-        ok: Color::Rgb(0x34, 0xd3, 0x99),
-        warn: Color::Rgb(0xfb, 0xbf, 0x24),
-        error: Color::Rgb(0xfb, 0x71, 0x85),
-        no_color: false,
-        unicode: true,
-    }
+    palette(
+        ThemeKind::Dark,
+        Palette {
+            bg: 0x120e1c,
+            fg: 0xf4eeff,
+            accent: 0xc084fc,
+            dim: 0x9b93b8,
+            border: 0x4c3d72,
+            border_focus: 0x2dd4bf,
+            selected_bg: 0x2e1f4d,
+            selected_fg: 0xf8f5ff,
+            bar: 0x22d3ee,
+            bar_simulated: 0xa78bfa,
+            violet: 0xc084fc,
+            cyan: 0x2dd4bf,
+            ok: 0x34d399,
+            warn: 0xfbbf24,
+            error: 0xfb7185,
+        },
+    )
 }
-
 fn light() -> Theme {
-    Theme {
-        kind: ThemeKind::Light,
-        bg: Color::Rgb(0xf6, 0xf2, 0xff),
-        fg: Color::Rgb(0x1e, 0x16, 0x32),
-        accent: Color::Rgb(0x7c, 0x3a, 0xed),
-        dim: Color::Rgb(0x6d, 0x63, 0x86),
-        border: Color::Rgb(0xd4, 0xc4, 0xf5),
-        border_focus: Color::Rgb(0x0f, 0x76, 0x6e),
-        selected_bg: Color::Rgb(0xe9, 0xdd, 0xff),
-        selected_fg: Color::Rgb(0x1e, 0x16, 0x32),
-        bar: Color::Rgb(0x0f, 0x76, 0x6e),
-        bar_simulated: Color::Rgb(0x7c, 0x3a, 0xed),
-        violet: Color::Rgb(0x7c, 0x3a, 0xed),
-        cyan: Color::Rgb(0x0f, 0x76, 0x6e),
-        ok: Color::Rgb(0x05, 0x80, 0x4b),
-        warn: Color::Rgb(0xb4, 0x53, 0x09),
-        error: Color::Rgb(0xbe, 0x12, 0x3c),
-        no_color: false,
-        unicode: true,
-    }
+    palette(
+        ThemeKind::Light,
+        Palette {
+            bg: 0xf6f2ff,
+            fg: 0x1e1632,
+            accent: 0x7c3aed,
+            dim: 0x6d6386,
+            border: 0xd4c4f5,
+            border_focus: 0x0f766e,
+            selected_bg: 0xe9ddff,
+            selected_fg: 0x1e1632,
+            bar: 0x0f766e,
+            bar_simulated: 0x7c3aed,
+            violet: 0x7c3aed,
+            cyan: 0x0f766e,
+            ok: 0x05804b,
+            warn: 0xb45309,
+            error: 0xbe123c,
+        },
+    )
 }
-
-fn no_color(mut t: Theme) -> Theme {
-    t.bg = Color::Reset;
-    t.fg = Color::Reset;
-    t.accent = Color::Reset;
-    t.dim = Color::Reset;
-    t.border = Color::Reset;
-    t.border_focus = Color::Reset;
-    t.selected_bg = Color::Reset;
-    t.selected_fg = Color::Reset;
-    t.bar = Color::Reset;
-    t.bar_simulated = Color::Reset;
-    t.violet = Color::Reset;
-    t.cyan = Color::Reset;
-    t.ok = Color::Reset;
-    t.warn = Color::Reset;
-    t.error = Color::Reset;
-    t
+fn no_color(mut theme: Theme) -> Theme {
+    map_roles(&mut theme, |_| Color::Reset);
+    theme
 }
-
-/// Best-effort downgrade when no truecolor/256 support. Keeps violet and cyan.
-fn downgrade(mut t: Theme) -> Theme {
-    fn basic(c: Color) -> Color {
-        match c {
+fn downgrade(mut theme: Theme) -> Theme {
+    fn basic(color: Color) -> Color {
+        match color {
             Color::Rgb(r, g, b) => {
                 if r > 150 && b > 150 && g + 40 < r.max(b) {
                     Color::Magenta
@@ -213,28 +305,60 @@ fn downgrade(mut t: Theme) -> Theme {
             other => other,
         }
     }
-    t.bg = basic(t.bg);
-    t.fg = basic(t.fg);
-    t.accent = basic(t.accent);
-    t.dim = basic(t.dim);
-    t.border = basic(t.border);
-    t.border_focus = basic(t.border_focus);
-    t.selected_bg = basic(t.selected_bg);
-    t.selected_fg = basic(t.selected_fg);
-    t.bar = basic(t.bar);
-    t.bar_simulated = basic(t.bar_simulated);
-    t.violet = basic(t.violet);
-    t.cyan = basic(t.cyan);
-    t.ok = basic(t.ok);
-    t.warn = basic(t.warn);
-    t.error = basic(t.error);
-    t
+
+    map_roles(&mut theme, basic);
+    theme
+}
+
+fn hacker() -> Theme {
+    palette(
+        ThemeKind::Hacker,
+        Palette {
+            bg: 0x040a06,
+            fg: 0x5cff8a,
+            accent: 0x00ff41,
+            dim: 0x2f8f4f,
+            border: 0x144d2a,
+            border_focus: 0x00ff41,
+            selected_bg: 0x0b2e1a,
+            selected_fg: 0xb8ffd0,
+            bar: 0x00e05a,
+            bar_simulated: 0x00b8a0,
+            violet: 0xb08cff,
+            cyan: 0x00e5d0,
+            ok: 0x39ff14,
+            warn: 0xffd33d,
+            error: 0xff3b4f,
+        },
+    )
+}
+
+fn synthwave() -> Theme {
+    palette(
+        ThemeKind::Synthwave,
+        Palette {
+            bg: 0x1a0f2e,
+            fg: 0xf5e9ff,
+            accent: 0xff2e97,
+            dim: 0x9a8cc4,
+            border: 0x4a2a7a,
+            border_focus: 0x36f9f6,
+            selected_bg: 0x3a1f6b,
+            selected_fg: 0xffffff,
+            bar: 0x36f9f6,
+            bar_simulated: 0xb967ff,
+            violet: 0xb967ff,
+            cyan: 0x36f9f6,
+            ok: 0x72f1b8,
+            warn: 0xfede5d,
+            error: 0xfe4450,
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn env() -> ThemeEnv {
         ThemeEnv {
             no_color: false,
@@ -244,23 +368,31 @@ mod tests {
             unicode: true,
         }
     }
-
     #[test]
     fn dark_light_adaptive_resolve() {
         let e = env();
         assert_eq!(Theme::resolve(ThemeKind::Dark, &e).fg, dark().fg);
         assert_eq!(Theme::resolve(ThemeKind::Light, &e).fg, light().fg);
-        // adaptive falls back to dark without hint
         assert_eq!(Theme::resolve(ThemeKind::Adaptive, &e).fg, dark().fg);
     }
-
     #[test]
     fn adaptive_uses_colorfgbg_light() {
         let mut e = env();
         e.colorfgbg = Some("0;15".into());
         assert_eq!(Theme::resolve(ThemeKind::Adaptive, &e).fg, light().fg);
     }
-
+    #[test]
+    fn custom_role_overrides_work_and_other_roles_keep_defaults() {
+        let colors = ThemeColorsConfig {
+            background: Some("#101820".into()),
+            accent: Some("#F2AA4C".into()),
+            ..Default::default()
+        };
+        let t = Theme::resolve_with_colors(ThemeKind::Custom, &env(), Some(&colors));
+        assert_eq!(t.bg, Color::Rgb(16, 24, 32));
+        assert_eq!(t.accent, Color::Rgb(242, 170, 76));
+        assert_eq!(t.fg, dark().fg);
+    }
     #[test]
     fn no_color_forces_reset() {
         let mut e = env();
@@ -270,7 +402,6 @@ mod tests {
         assert_eq!(t.fg, Color::Reset);
         assert_eq!(t.bar, Color::Reset);
     }
-
     #[test]
     fn term_dumb_forces_no_color_and_no_unicode() {
         let mut e = env();
@@ -279,5 +410,17 @@ mod tests {
         let t = Theme::resolve(ThemeKind::Dark, &e);
         assert!(t.no_color);
         assert!(!t.unicode);
+    }
+    #[test]
+    fn hacker_synthwave_resolve() {
+        let e = env();
+        assert_eq!(
+            Theme::resolve(ThemeKind::Hacker, &e).accent,
+            hacker().accent
+        );
+        assert_eq!(
+            Theme::resolve(ThemeKind::Synthwave, &e).accent,
+            synthwave().accent
+        );
     }
 }

@@ -1,6 +1,4 @@
-//! UI layer. **Rendering is separate from state transitions.** `render` takes
-//! `&AppState`, never mutates. Ratatui only; core has no terminal types.
-//! Adaptive responsive layout + centralized theme + capability fallbacks.
+//! UI layer.
 
 pub mod layout;
 pub mod theme;
@@ -10,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{ListItem, ListState, Paragraph};
+use ratatui::widgets::{Clear, ListItem, ListState, Paragraph, Wrap};
 
 use crate::core::state::{AppState, Focus, UiMode};
 use crate::input::keymap::DEFAULT_KEYS;
@@ -23,24 +21,22 @@ use crate::ui::widgets::{
 pub fn render(frame: &mut Frame, state: &AppState) {
     let area = frame.area();
     let mut env = ThemeEnv::from_env();
-    env.no_color = env.no_color || state.no_color; // NO_COLOR + config
+    env.no_color = env.no_color || state.no_color;
     env.unicode = env.unicode && state.unicode;
     let theme = Theme::resolve(state.theme_kind, &env);
-
-    // clear background style
     let base = Paragraph::new("").style(Style::default().fg(theme.fg).bg(theme.bg));
     frame.render_widget(base, area);
 
     let kind = for_size(area);
     let reg = regions(area, kind);
-
     if kind == LayoutKind::TooSmall {
-        let msg = Paragraph::new(Line::from(Span::styled(
-            "terminal too small",
-            Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
-        )))
-        .style(Style::default().fg(theme.fg).bg(theme.bg));
-        frame.render_widget(msg, area);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "terminal too small",
+                Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+            ))),
+            area,
+        );
     } else {
         render_left(frame, reg.left, state, &theme);
         render_center(frame, reg.center, state, &theme, kind);
@@ -51,12 +47,66 @@ pub fn render(frame: &mut Frame, state: &AppState) {
     if state.mode == UiMode::Help {
         help_overlay(frame, area, &theme, DEFAULT_KEYS);
     }
+    if state.mode == UiMode::Errors {
+        errors_overlay(frame, area, state, &theme);
+    }
+}
+
+fn errors_overlay(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
+    let w = area.width.saturating_sub(8).min(80).max(24);
+    let h = area.height.saturating_sub(4).min(18).max(5);
+    let rect = Rect::new(
+        area.x + (area.width.saturating_sub(w)) / 2,
+        area.y + (area.height.saturating_sub(h)) / 2,
+        w,
+        h,
+    );
+
+    let mut lines = vec![Line::from(Span::styled(
+        "Session errors",
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
+    ))];
+    if state.errors.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "No errors in this session.",
+            Style::default().fg(theme.dim),
+        )));
+    } else {
+        for (i, error) in state.errors.iter().enumerate() {
+            let style = if i == state.error_selected {
+                Style::default()
+                    .fg(theme.selected_fg)
+                    .bg(theme.selected_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.error)
+            };
+            lines.push(Line::from(Span::styled(
+                format!("{} {}", i + 1, error.message),
+                style,
+            )));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "j/k: navigate   c: clear   Esc/e: close",
+        Style::default().fg(theme.dim),
+    )));
+
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block("errors", true, theme))
+            .wrap(Wrap { trim: true }),
+        rect,
+    );
 }
 
 fn render_left(frame: &mut Frame, area: Option<Rect>, state: &AppState, theme: &Theme) {
     let Some(area) = area else { return };
     use crate::core::state::LibraryOrigin;
-
     let youtube = if state.youtube_ready {
         "scroll for more"
     } else {
@@ -84,16 +134,14 @@ fn render_left(frame: &mut Frame, area: Option<Rect>, state: &AppState, theme: &
         .into_iter()
         .map(|(name, detail, origin)| {
             let on = origin == Some(state.origin);
-            let name_color = if on { theme.accent } else { theme.fg };
-            let detail_color = if on { theme.cyan } else { theme.dim };
             ListItem::new(vec![
                 Line::from(Span::styled(
-                    name.to_string(),
-                    Style::default().fg(name_color),
+                    name,
+                    Style::default().fg(if on { theme.accent } else { theme.fg }),
                 )),
                 Line::from(Span::styled(
                     format!("  {detail}"),
-                    Style::default().fg(detail_color),
+                    Style::default().fg(if on { theme.cyan } else { theme.dim }),
                 )),
             ])
         })
@@ -116,23 +164,18 @@ fn render_center(
         crate::core::state::LibraryOrigin::Local => "local",
         crate::core::state::LibraryOrigin::Samples => "samples",
     };
-
-    // inner split: search bar + list
-    let inner_area = block(title, focused(state.focus, Focus::Center), theme).inner(area);
+    let inner = block(title, focused(state.focus, Focus::Center), theme).inner(area);
     frame.render_widget(
         block(title, focused(state.focus, Focus::Center), theme),
         area,
     );
-
     let chunks = ratatui::layout::Layout::default()
         .direction(ratatui::layout::Direction::Vertical)
         .constraints([
             ratatui::layout::Constraint::Length(1),
             ratatui::layout::Constraint::Min(1),
         ])
-        .split(inner_area);
-
-    // search line
+        .split(inner);
     let search = if state.mode == UiMode::Search {
         format!("/{}", state.search_query)
     } else if state.mode == UiMode::Normal && !state.results_query.is_empty() {
@@ -146,8 +189,6 @@ fn render_center(
         Paragraph::new(Span::styled(search, Style::default().fg(theme.violet))),
         chunks[0],
     );
-
-    // library list (mock tracks). NOTE: search filtering is not implemented in M1.
     let items: Vec<ListItem> = state
         .library
         .iter()
@@ -159,14 +200,11 @@ fn render_center(
             ]))
         })
         .collect();
-
-    // reflect queue selection index for the center list when focused
     let selected = if state.queue.selected < state.library.len() {
         Some(state.queue.selected)
     } else {
         None
     };
-
     let list = list_widget("", items, focused(state.focus, Focus::Center), theme);
     let mut st = ListState::default().with_selected(selected);
     render_list(frame, chunks[1], list, &mut st);
@@ -174,55 +212,48 @@ fn render_center(
 
 fn render_right(frame: &mut Frame, area: Option<Rect>, state: &AppState, theme: &Theme) {
     let Some(area) = area else { return };
-
-    let current_idx = state.queue.current;
-    let selected = state.queue.selected;
-
     let items: Vec<ListItem> = state
         .queue
         .entries
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let marker = if Some(i) == current_idx { "▶" } else { " " };
-            let marker = if !theme.unicode && Some(i) == current_idx {
-                ">"
+            let marker = if Some(i) == state.queue.current {
+                if theme.unicode { "▶" } else { ">" }
             } else {
-                marker
+                " "
             };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{marker} "), Style::default().fg(theme.ok)),
                 Span::styled(e.track.title.clone(), Style::default().fg(theme.accent)),
                 Span::raw("  "),
                 Span::styled(
-                    widgets::fmt_dur_opt(e.track.duration),
+                    crate::ui::widgets::fmt_dur_opt(e.track.duration),
                     Style::default().fg(theme.cyan),
                 ),
             ]))
         })
         .collect();
-
     let title = format!("queue ({})", state.queue.len());
     let list = list_widget(&title, items, focused(state.focus, Focus::Right), theme);
-    let mut st = ListState::default().with_selected(Some(selected));
+    let mut st = ListState::default().with_selected(Some(state.queue.selected));
     render_list(frame, area, list, &mut st);
 }
 
-fn render_bottom(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme, kind: LayoutKind) {
+fn render_bottom(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    theme: &Theme,
+    _kind: LayoutKind,
+) {
     let title = state
         .playback
         .current
         .as_ref()
-        .and_then(|id| {
-            state
-                .queue
-                .entries
-                .iter()
-                .find(|e| &e.id == id)
-                .map(|e| e.track.title.clone())
-        })
+        .and_then(|id| state.queue.entries.iter().find(|e| &e.id == id))
+        .map(|e| e.track.title.clone())
         .unwrap_or_else(|| "nothing playing".to_string());
-
     let playback_label = match state.playback.status {
         crate::core::player::PlaybackStatus::Stopped => "stopped",
         crate::core::player::PlaybackStatus::Loading => "loading",
@@ -232,8 +263,6 @@ fn render_bottom(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
         crate::core::player::PlaybackStatus::Ended => "ended",
         crate::core::player::PlaybackStatus::Error => "error",
     };
-
-    let _ = kind;
     bottom_bar(
         frame,
         area,

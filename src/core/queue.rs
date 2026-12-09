@@ -1,6 +1,6 @@
 //! Queue operations (pure). Queue selection is independent of what is playing.
 
-use crate::core::model::{QueueEntry, QueueEntryId};
+use crate::core::model::{QueueEntry, QueueEntryId, Track, TrackId};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Queue {
@@ -18,6 +18,40 @@ impl Queue {
             selected: 0,
             current: None,
         }
+    }
+
+    pub fn from_tracks(tracks: &[Track], id_prefix: &str) -> Self {
+        let entries = tracks
+            .iter()
+            .enumerate()
+            .map(|(index, track)| QueueEntry {
+                id: QueueEntryId(format!("{id_prefix}-{index}")),
+                track: track.clone(),
+            })
+            .collect();
+        Self::new(entries)
+    }
+
+    /// Append tracks without duplicating track IDs, preserving selection and
+    /// the currently playing entry.
+    pub fn append_tracks(&mut self, tracks: Vec<Track>, id_prefix: &str) -> Vec<Track> {
+        let mut seen: std::collections::HashSet<TrackId> =
+            self.entries.iter().map(|entry| entry.track.id.clone()).collect();
+        let mut appended = Vec::new();
+
+        for track in tracks {
+            if !seen.insert(track.id.clone()) {
+                continue;
+            }
+            let index = self.entries.len();
+            self.entries.push(QueueEntry {
+                id: QueueEntryId(format!("{id_prefix}-{index}")),
+                track: track.clone(),
+            });
+            appended.push(track);
+        }
+
+        appended
     }
 
     pub fn len(&self) -> usize {
@@ -65,7 +99,6 @@ impl Queue {
     }
 
     /// Advance `current` to the next entry. Returns new current id.
-    /// (Not `Iterator::next`; explicit queue semantics.)
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<QueueEntryId> {
         if self.entries.is_empty() {
@@ -137,6 +170,22 @@ mod tests {
         q.select_down();
         q.select_down();
         assert_eq!(q.selected, 2);
+    }
+
+    #[test]
+    fn append_tracks_skips_duplicate_ids() {
+        let mut q = queue();
+        q.selected = 1;
+        let duplicate = q.entries[0].track.clone();
+        let mut extra = q.entries[0].track.clone();
+        extra.id = TrackId("d".into());
+        extra.title = "extra".into();
+
+        let appended = q.append_tracks(vec![duplicate, extra], "page");
+
+        assert_eq!(appended.len(), 1);
+        assert_eq!(q.len(), 4);
+        assert_eq!(q.selected, 1);
     }
 
     #[test]

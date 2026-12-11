@@ -52,9 +52,22 @@ If mpv and yt-dlp are available on `PATH`, install termPlay under `~/.local`:
 termplay install --prefix ~/.local
 ```
 
-Set `TERMPLAY_INSTALL_PREFIX` to change the default prefix. The installer creates a launcher that provides the installed tool locations to termPlay.
+Set `TERMPLAY_INSTALL_PREFIX` to change the default prefix. On Windows the default prefix is `%LOCALAPPDATA%\termPlay` instead of `~/.local`. The installer creates a launcher that provides the installed tool locations to termPlay: a POSIX shell script on Linux and macOS, and `termplay.cmd` on Windows.
 
-Use `--vendor` to include discovered mpv libraries and the yt-dlp Python package when the host environment permits it. Host-specific loader, kernel, and Python dependencies may still be required.
+Use `--vendor` to include discovered mpv libraries and the yt-dlp Python package when the host environment permits it. Host-specific loader, kernel, and Python dependencies may still be required. `--vendor` is unsupported on Windows.
+
+### Uninstall
+
+`termplay uninstall` removes only the files created by `termplay install`. It follows the same `--prefix` and `TERMPLAY_INSTALL_PREFIX` rules.
+
+On Linux and macOS the default prefix is `~/.local`. Uninstall removes `bin/termplay`, `bin/termPlay`, and `share/termplay` (including a `--vendor` tree) and leaves the rest of `~/.local` in place.
+
+On Windows the default prefix is `%LOCALAPPDATA%\termPlay`. Uninstall removes `bin\termplay.cmd`, `bin\termPlay.exe`, and `share\termplay`. When that directory is empty afterwards, the prefix itself is removed.
+
+```sh
+termplay uninstall
+termplay uninstall --prefix ~/.local
+```
 
 ### Docker
 

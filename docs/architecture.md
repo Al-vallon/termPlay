@@ -26,7 +26,7 @@ The decision to use this structure is recorded in [ADR-0001](adr/0001-modular-mo
 | `sources` | Track discovery and resolution for local files, YouTube, and radio streams. |
 | `config` | Parse TOML configuration and provide application defaults. |
 | `visualization` | Capture PCM when supported, calculate spectrum frames, and provide simulated frames. |
-| `install` and `vendor` | Installation and optional dependency-vendoring support. |
+| `install` and `vendor` | OS-specific installation and uninstall, plus optional dependency vendoring. |
 
 ## Dependency direction
 

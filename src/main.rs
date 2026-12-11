@@ -17,10 +17,15 @@ use termplay::install;
 
 fn main() -> Result<(), AppError> {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("install") {
-        return install::run(&args[2..]).map_err(|e| {
-            AppError::Player(termplay::core::player::PlayerError::Other(e.to_string()))
-        });
+    let command_error = |error: termplay::install::InstallError| {
+        AppError::Player(termplay::core::player::PlayerError::Other(
+            error.to_string(),
+        ))
+    };
+    match args.get(1).map(String::as_str) {
+        Some("install") => return install::run(&args[2..]).map_err(command_error),
+        Some("uninstall") => return install::uninstall(&args[2..]).map_err(command_error),
+        _ => {}
     }
     install_panic_hook();
 

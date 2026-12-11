@@ -4,4 +4,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release
-exec ./target/release/termPlay install "$@"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    exec ./target/release/termplay.exe install "$@"
+    ;;
+  *)
+    exec ./target/release/termplay install "$@"
+    ;;
+esac
